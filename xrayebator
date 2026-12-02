@@ -17,19 +17,22 @@ MAGENTA='\033[0;35m'
 NC='\033[0m'
 
 # Пути
-CONFIG_FILE="/usr/local/etc/xray/config.json"
+CONFIG_FILE="${CONFIG_FILE:-/usr/local/etc/xray/config.json}"
 # PROFILES_DIR переопределяем для функциональных тестов (P2-fix паттерн);
 # в проде и subhttp (systemd, чистый env) — дефолт.
 PROFILES_DIR="${PROFILES_DIR:-/usr/local/etc/xray/profiles}"
 DATA_DIR="/usr/local/etc/xray/data"
-UPSTREAMS_DIR="/usr/local/etc/xray/upstreams"
+# Override-able: валидация каскада держит изолированный каталог в тестах, иначе
+# набор писал бы в реальный /usr/local (как уже сделано для CONFIG_FILE и
+# BACKENDS_ROOT).
+UPSTREAMS_DIR="${UPSTREAMS_DIR:-/usr/local/etc/xray/upstreams}"
 XRAY_BACKUPS_DIR="/usr/local/etc/xray/backups"
 XRAY_BIN="/usr/local/bin/xray"
 PRIVATE_KEY_FILE="/usr/local/etc/xray/.private_key"
 PUBLIC_KEY_FILE="/usr/local/etc/xray/.public_key"
 VLESS_DECRYPTION_FILE="/usr/local/etc/xray/.vless_decryption"
 VLESS_ENCRYPTION_FILE="/usr/local/etc/xray/.vless_encryption"
-CASCADE_ACTIVE_FILE="/usr/local/etc/xray/.cascade_active"
+CASCADE_ACTIVE_FILE="${CASCADE_ACTIVE_FILE:-/usr/local/etc/xray/.cascade_active}"
 SELFSTEAL_DOMAIN_FILE="/usr/local/etc/xray/.selfsteal_domain"
 SELFSTEAL_TEMPLATE_FILE="/usr/local/etc/xray/.selfsteal_template"
 SELFSTEAL_DEST_FILE="/usr/local/etc/xray/.selfsteal_dest"
@@ -7851,6 +7854,157 @@ warp_status_command() {
     --argjson installed "$(jq -r 'if (.outbounds // []) | map(select(.tag == "warp-out")) | length > 0 then "true" else "false" end' "$CONFIG_FILE" 2>/dev/null || echo false)" \
     '{ok:true, configured:true, mode:$mode, applied:$installed,
       mtu:1280, endpoint:$ep}'
+}
+
+# --- CLI каскада ----------------------------------------------------------------
+# Каскад существовал только в интерактивном меню, хотя WARP — тот же по смыслу
+# «выходной маршрут» — имеет полноценный CLI и карточку в GUI. Эти обёртки
+# дают каскаду тот же контракт: только JSON в stdout, прогресс в stderr.
+cascade_status_command() {
+  local upstream_file transport
+  upstream_file=$(_cascade_config_file)
+  if [[ ! -f "$upstream_file" ]]; then
+    jq -cn --argjson active "$(_cascade_enabled && echo true || echo false)" \
+      '{ok:true, configured:false, enabled:$active,
+        upstream:null, transport:null, sni:null, address:null, port:null}'
+    return 0
+  fi
+  transport=$(jq -r '.transport // "tcp"' "$upstream_file" 2>/dev/null) || transport="tcp"
+  jq -cn \
+    --argjson active "$(_cascade_enabled && echo true || echo false)" \
+    --arg address "$(jq -r '.address // empty' "$upstream_file" 2>/dev/null)" \
+    --argjson port "$(jq -r '.port // 0' "$upstream_file" 2>/dev/null)" \
+    --arg transport "$transport" \
+    --arg sni "$(jq -r '.sni // empty' "$upstream_file" 2>/dev/null)" \
+    '{ok:true, configured:true, enabled:$active,
+      address:$address, port:$port, transport:$transport, sni:$sni}'
+}
+
+# Принимает либо --uri (готовая vless:// ссылка), либо --file с JSON, который
+# уже прошёл _cascade_parse_vless_uri. Валидация та же, что у меню: файл
+# кандидата проверяется _cascade_validate_upstream_file, при отказе прежний
+# upstream остаётся нетронутым.
+cascade_upstream_command() {
+  local uri="" file="" candidate previous upstream_file
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --uri) uri=${2:-}; shift 2 ;;
+      --file) file=${2:-}; shift 2 ;;
+      *) jq -cn '{ok:false, error:"использование: cascade upstream (--uri VLESS | --file JSON)"}'; return 1 ;;
+    esac
+  done
+  if [[ -z "$uri" && -z "$file" ]]; then
+    jq -cn '{ok:false, error:"нужен --uri или --file"}'
+    return 1
+  fi
+  if [[ -n "$uri" && -n "$file" ]]; then
+    jq -cn '{ok:false, error:"укажите только один источник: --uri или --file"}'
+    return 1
+  fi
+
+  _cascade_ensure_dir || { jq -cn '{ok:false, error:"не удалось создать каталог upstreams"}'; return 1; }
+  upstream_file=$(_cascade_config_file)
+  candidate=$(mktemp /tmp/xrayebator-cascade.XXXXXX) || return 1
+  previous=$(mktemp /tmp/xrayebator-cascade-prev.XXXXXX) || { rm -f "$candidate"; return 1; }
+  if [[ -f "$upstream_file" ]]; then cp "$upstream_file" "$previous"; else : > "$previous"; fi
+
+  local rc=0
+  if [[ -n "$uri" ]]; then
+    _cascade_parse_vless_uri "$uri" > "$candidate" 2>/dev/null || rc=1
+  else
+    [[ -f "$file" && ! -L "$file" ]] || { rm -f "$candidate" "$previous"; jq -cn '{ok:false, error:"файл не найден"}'; return 1; }
+    cp "$file" "$candidate" || rc=1
+  fi
+  if [[ "$rc" != 0 ]]; then
+    rm -f "$candidate" "$previous"
+    jq -cn '{ok:false, error:"не удалось разобрать upstream"}'
+    return 1
+  fi
+  if ! _cascade_validate_upstream_file "$candidate" 2>/dev/null; then
+    rm -f "$candidate" "$previous"
+    jq -cn '{ok:false, error:"upstream не прошёл валидацию"}'
+    return 1
+  fi
+
+  local had_active=false
+  [[ -f "$CASCADE_ACTIVE_FILE" ]] && had_active=true
+  cp "$candidate" "$upstream_file" && chmod 600 "$upstream_file"
+  rm -f "$candidate"
+
+  # Если каскад был включён — переприменяем на новый upstream, чтобы ссылки не
+  # разъехались с маршрутизацией. Иначе просто сохраняем параметры.
+  if [[ "$had_active" == true ]]; then
+    if ! _cascade_apply_current_upstream "cascade_upstream_change" >&2 2>&1; then
+      cp "$previous" "$upstream_file" 2>/dev/null
+      rm -f "$previous"
+      jq -cn '{ok:false, error:"новый upstream не применился, прежний восстановлен"}'
+      return 1
+    fi
+  fi
+  rm -f "$previous"
+  cascade_status_command
+}
+
+cascade_on_command() {
+  if ! _cascade_apply_current_upstream "cascade_enable" >&2 2>&1; then
+    jq -cn '{ok:false, error:"не удалось включить каскад"}'
+    return 1
+  fi
+  cascade_status_command
+}
+
+# Отключение: catch-all возвращается в direct, а не в другой выход. Так же
+# поступает warp-mode off — оба режима не оставляют сервер без маршрута.
+cascade_off_command() {
+  local rollback_config=""
+  backup_config "cascade_disable" rollback_config >&2 || {
+    jq -cn '{ok:false, error:"не удалось сделать бэкап"}'; return 1; }
+  if ! safe_jq_write '
+      def catch_all:
+        (.type == "field" and (.network // "") == "tcp,udp"
+         and (.domain // null) == null and (.ip // null) == null and (.port // null) == null);
+      # Предикат по объекту: в select(...) приходит элемент, а не его тег.
+      def is_cascade_obj:
+        ((.tag // "") == "cascade-upstream" or (.tag // "") == "cascade-fragment"
+         or (.outboundTag // "") == "cascade-upstream"
+         or (.outboundTag // "") == "cascade-fragment");
+      .outbounds = ((.outbounds // []) | map(select(is_cascade_obj | not))) |
+      .routing.rules = [ (.routing.rules // [])[] | select(is_cascade_obj | not) ] |
+      # catch-all принадлежит менеджеру. on его удаляет, поэтому off обязан
+      # вернуть новый, иначе сервер остаётся без маршрута по умолчанию
+      # (живой прогон: после off в списке оставался только upstream-direct).
+      (if any(.routing.rules[]?; catch_all) then
+         (.routing.rules[]? | select(catch_all) | .outboundTag) = "direct"
+       else
+         .routing.rules += [{"type":"field","network":"tcp,udp","outboundTag":"direct"}]
+       end)
+    ' "$CONFIG_FILE" >&2 2>&1; then
+    jq -cn '{ok:false, error:"не удалось изменить конфиг"}'
+    return 1
+  fi
+  fix_xray_permissions
+  if ! safe_restart_xray "$rollback_config" >&2 2>&1; then
+    jq -cn '{ok:false, error:"Xray не принял конфиг"}'
+    return 1
+  fi
+  rm -f "$CASCADE_ACTIVE_FILE" 2>/dev/null
+  cascade_status_command
+}
+
+# Диспетчер: xrayebator cascade <status|on|off|upstream ...>
+cascade_command() {
+  local sub=${1:-status}
+  shift 2>/dev/null || true
+  case "$sub" in
+    status) cascade_status_command ;;
+    on) cascade_on_command ;;
+    off) cascade_off_command ;;
+    upstream) cascade_upstream_command "$@" ;;
+    *)
+      jq -cn --arg s "$sub" '{ok:false, error:("неизвестная подкоманда: " + $s + " (status|on|off|upstream)")}'
+      return 1
+      ;;
+  esac
 }
 
 disable_cascade_mode() {
@@ -20920,6 +21074,10 @@ if [[ "$XRAYEBATOR_SOURCED" -eq 0 ]]; then
       shift
       private_cascade_command "$@"
       ;;
+    cascade)
+      shift
+      cascade_command "$@"
+      ;;
     warp-setup)
       shift
       warp_setup_command "$@"
@@ -21029,6 +21187,9 @@ if [[ "$XRAYEBATOR_SOURCED" -eq 0 ]]; then
       echo -e "  ${CYAN}sudo xrayebator warp-setup${NC} — зарегистрировать Cloudflare WARP как выходной адрес (JSON)"
       echo -e "  ${CYAN}sudo xrayebator warp-mode all|games-direct|off${NC} — весь трафик через WARP / игры напрямую (JSON)"
       echo -e "  ${CYAN}sudo xrayebator warp-status${NC} — состояние WARP (JSON)"
+      echo -e "  ${CYAN}sudo xrayebator cascade status${NC} — состояние каскада (JSON)"
+      echo -e "  ${CYAN}sudo xrayebator cascade upstream --uri VLESS|--file JSON${NC} — задать зарубежный выход (JSON)"
+      echo -e "  ${CYAN}sudo xrayebator cascade on|off${NC} — включить/выключить каскад (JSON)"
       echo -e "  ${CYAN}sudo xrayebator bypass add --domain D${NC} — добавить домен в обход (JSON)"
       echo -e "  ${CYAN}sudo xrayebator bypass remove --domain D${NC} — убрать домен из обхода (JSON)"
       echo -e "  ${CYAN}sudo xrayebator bypass reset${NC} — сбросить все bypass-правила (JSON)"
