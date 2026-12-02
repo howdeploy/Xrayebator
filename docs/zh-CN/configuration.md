@@ -670,11 +670,14 @@ sudo xrayebator warp-status             # JSON：configured / mode / applied
 数十秒，然后自行恢复。对交互式游戏来说，这比增加的延迟更糟，因此游戏流量被有意排除在 WARP 之外，
 而浏览和普通应用仍然经 Cloudflare 出口。
 
-WARP 在**并发**负载下同样会退化，这一点在阅读测试输出时很关键。`channel-test` 会为每条线路启动一个
-客户端，因此完整的七线路配置档意味着七个并发隧道。在真实主机 `games-direct` 模式下的实测：第一轮
-只返回 7 条中的 3 条（较慢的每条耗尽 5-10 秒后超时），而紧接着的几轮返回 7/7，耗时 450-590 毫秒。
-在 `warp-mode off` 下同一配置档每轮都是 7/7。因此启用 WARP 时单次 `channel-test` 失败并不能
-证明线路损坏——先预热并重复几次。单个顺序客户端不受影响，在任何模式下都正常响应。
+从服务器测量 WARP 时有两个陷阱，二者都会看起来像"WARP 坏了"，其实并非如此。
+第一，WARP 给客户端的是双栈地址：`api.ipify.org` 只支持 IPv4，而 `ifconfig.me` 与
+`icanhazip.com` 可能经由隧道的 IPv6（`2a09:bac5:…`）应答。在自身 IPv6 不可路由的主机上，仅
+IPv4 的探测会超时，而 WARP 本身完全正常——因此先同时探测两族地址（`https://api.ipify.org`、
+`https://ifconfig.me/ip`）再下结论。第二，`www.google.com` 在无 Cookie 时返回 `302`：只要不是
+`000` 就视为可达，`302` 不是失败。真实主机验证：连续六次经 WARP 访问 `google.com` 均返回 200，
+而同一循环中的 `api.ipify.org` 返回空，Cloudflare 的 trace 端点显示 `warp=on` 且地址为
+`2a09:bac5:…`。
 两点运维提醒。第一，`reserved`（注册返回的 `client_id` 中三个字节）是必需的：没有它 WARP 不会
 应答；若 Cloudflare API 未返回 `client_id`，管理器会回退为 `[0,0,0]`，可用但可能不够稳定。
 第二，WARP 是别人的基础设施：Cloudflare 能看到这些流量，服务免费但有速率限制，从已被大量使用的

@@ -792,14 +792,15 @@ unreachable: a run of consecutive requests can fail for tens of seconds and then
 For an interactive game that is worse than the extra latency, so game traffic is deliberately kept
 off WARP while browsing and applications still exit through Cloudflare.
 
-WARP also degrades under **concurrent** load, which matters when reading test output. `channel-test`
-starts one client per route, so a full seven-route profile means seven simultaneous tunnels. Measured
-on a live host in `games-direct`: the first pass returned 3 of 7 routes (the slow ones burning 5-10 s
-each before timing out), while the immediately following passes returned 7 of 7 at 450-590 ms. With
-`warp-mode off` the same profile answered 7 of 7 on every pass. A single failing `channel-test` run with
-WARP enabled is therefore not evidence of a broken route — warm up first and repeat before drawing a
-conclusion. A single sequential client is unaffected and stays responsive in every mode.
-
+Two traps when measuring WARP from the server, both of which read as "WARP is broken" when it is not.
+First, eserved aside, WARP hands the client a dual-stack address: pi.ipify.org is IPv4-only, while
+ifconfig.me and icanhazip.com may answer over the tunnel's IPv6 (2a09:bac5:…). On a host whose own
+IPv6 does not route, an IPv4-only probe can time out while WARP itself is perfectly healthy, so probe
+both families (https://api.ipify.org, https://ifconfig.me/ip) before concluding anything. Second,
+www.google.com answers 302 without cookies — treat any non- 00 code as reachable and do not read
+302 as a failure. Verified on a live host: six consecutive google.com probes through WARP returned
+200 while pi.ipify.org returned empty in the same loop, and the Cloudflare trace endpoint reported
+warp=on with a 2a09:bac5:… address.
 Two operational notes. First, `reserved` (three bytes taken from the registration `client_id`) is
 mandatory — WARP does not answer without it; if the Cloudflare API does not return `client_id`, the
 manager falls back to `[0,0,0]`, which works but can be less stable. Second, WARP is somebody else's
