@@ -513,6 +513,25 @@
     "warpModeSetToast": "WARP 模式已应用",
     "warpUnstableNote": "WARP 免费，但属于他人基础设施：它会间歇性不可达 30-60 秒。因此游戏模式让游戏走直连。",
     "warpBadgeAll": "全部流量",
-    "warpBadgeGames": "游戏直连"
+    "warpBadgeGames": "游戏直连",
+    "cascadeTitle": "通过级联出口",
+    "cascadeSubtitle": "客户端连接本服务器，目标网站看到的是境外节点",
+    "cascadeOn": "已启用",
+    "cascadeOff": "已停用",
+    "cascadeNotConfigured": "未配置",
+    "cascadeEnable": "启用级联",
+    "cascadeDisable": "停用级联",
+    "cascadeBusy": "应用中…",
+    "cascadeRefresh": "刷新",
+    "cascadeFailed": "无法修改级联设置",
+    "cascadeAddress": "上游节点",
+    "cascadeTransport": "传输",
+    "cascadeSni": "SNI",
+    "cascadeEnabledHint": "流量经境外节点发出：入口地址不会在对端出现。启用时 WARP 处于关闭状态。",
+    "cascadeConfiguredHint": "上游已配置，但级联未启用：流量从本服务器地址发出。",
+    "cascadeNotConfiguredNote": "级联尚未配置。请在终端设置境外出口，然后在此启用。",
+    "cascadeCliHint": "设置出口：sudo xrayebator cascade upstream --uri VLESS",
+    "cascadeOnToast": "级联已启用",
+    "cascadeOffToast": "级联已停用"
   }
 }

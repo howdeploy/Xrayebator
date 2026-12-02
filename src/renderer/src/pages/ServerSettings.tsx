@@ -37,6 +37,7 @@ import type {
   BackendEntry,
   BackendStatusResult,
   Dns01StatusResult,
+  CascadeStatusResult,
   ProfilePqResult,
   Server,
   ServerProfile,
@@ -359,6 +360,11 @@ export function ServerPage({
   const [warp, setWarp] = useState<WarpStatusResult | null>(null)
   const [warpBusy, setWarpBusy] = useState(false)
   const [warpError, setWarpError] = useState<string | null>(null)
+  // Каскад — второй вариант выходного маршрута: трафик уходит через отдельную
+  // зарубежную ноду, поэтому адрес входа не совпадает с адресом на той стороне.
+  const [cascade, setCascade] = useState<CascadeStatusResult | null>(null)
+  const [cascadeBusy, setCascadeBusy] = useState(false)
+  const [cascadeError, setCascadeError] = useState<string | null>(null)
   const [pqTarget, setPqTarget] = useState<ServerProfile | null>(null)
   const [pqTransport, setPqTransport] = useState<string>('tcp')
   const [pqBusy, setPqBusy] = useState(false)
@@ -440,6 +446,16 @@ export function ServerPage({
         })
         .catch((err: unknown) =>
           setWarpError(err instanceof Error ? err.message : String(err))
+        )
+      // Каскад — так же best-effort: старый менеджер команды не знает.
+      void window.api.backends
+        .cascadeStatus(server.id, access)
+        .then((c) => {
+          setCascade(c)
+          setCascadeError(c.ok ? null : (c.error ?? null))
+        })
+        .catch((err: unknown) =>
+          setCascadeError(err instanceof Error ? err.message : String(err))
         )
       const refreshed = await window.api.servers.get(server.id)
       setHostKeyFingerprint(refreshed?.hostKeyFingerprint ?? null)
@@ -635,6 +651,50 @@ export function ServerPage({
       setWarpError(err instanceof Error ? err.message : String(err))
     } finally {
       setWarpBusy(false)
+    }
+  }
+
+  /**
+   * Каскад: включение и выключение. Оба режима выхода (WARP и каскад) меняют
+   * catch-all, поэтому после успеха перечитываем статус обоих — иначе карточки
+   * показывали бы взаимоисключающее состояние одновременно.
+   */
+  const toggleCascade = async (on: boolean): Promise<void> => {
+    if (!accessReady) {
+      setError(t('settings.errorPassword'))
+      return
+    }
+    setCascadeBusy(true)
+    setCascadeError(null)
+    try {
+      const res = await window.api.backends.cascadeToggle(server.id, access, on)
+      if (res.ok !== true) {
+        setCascadeError(res.error ?? t('settings.cascadeFailed'))
+        return
+      }
+      setCascade(res)
+      const warpAfter = await window.api.backends.warpStatus(server.id, access)
+      setWarp(warpAfter)
+      toastText(on ? t('settings.cascadeOnToast') : t('settings.cascadeOffToast'))
+    } catch (err) {
+      setCascadeError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCascadeBusy(false)
+    }
+  }
+
+  /** Перечитать состояние каскада (например, после правок по SSH). */
+  const refreshCascade = async (): Promise<void> => {
+    setCascadeBusy(true)
+    setCascadeError(null)
+    try {
+      const res = await window.api.backends.cascadeStatus(server.id, access)
+      setCascade(res)
+      if (res.ok !== true) setCascadeError(res.error ?? t('settings.cascadeFailed'))
+    } catch (err) {
+      setCascadeError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCascadeBusy(false)
     }
   }
 
@@ -2755,6 +2815,104 @@ export function ServerPage({
                     {t('settings.warpForceSetup')}
                   </Button>
                 </div>
+              </section>
+
+              {/* Каскад — альтернатива WARP в тех же настройках выхода. Взаимо-
+                  исключающий: включение снимает WARP, и наоборот. */}
+              <section className={styles.subCard}>
+                <div className={styles.subHead}>
+                  <span
+                    className={`${styles.subIcon} ${
+                      cascade?.enabled
+                        ? styles.subIconOk
+                        : cascade?.configured
+                          ? styles.subIconOff
+                          : styles.subIconIdle
+                    }`}
+                  >
+                    {cascade?.enabled ? <ShieldCheck size={20} /> : <ShieldOff size={20} />}
+                  </span>
+                  <span className={styles.subHeadText}>
+                    <span className={styles.subTitleRow}>
+                      <span className={styles.subTitle}>{t('settings.cascadeTitle')}</span>
+                      <span
+                        className={`${styles.subMode} ${
+                          cascade?.enabled
+                            ? styles.subModeOk
+                            : cascade?.configured
+                              ? styles.subModeWarn
+                              : ''
+                        }`}
+                      >
+                        {cascade?.enabled
+                          ? t('settings.cascadeOn')
+                          : cascade?.configured
+                            ? t('settings.cascadeOff')
+                            : t('settings.cascadeNotConfigured')}
+                      </span>
+                    </span>
+                    <span className={styles.subSubtitle}>{t('settings.cascadeSubtitle')}</span>
+                  </span>
+                </div>
+
+                {cascade?.configured ? (
+                  <>
+                    <dl className={styles.subGrid}>
+                      <div className={styles.subRow}>
+                        <dt className={styles.subLabel}>{t('settings.cascadeAddress')}</dt>
+                        <dd className={`${styles.subValue} ${styles.subValueBox}`}>
+                          {cascade?.address || '—'}
+                        </dd>
+                      </div>
+                      <div className={styles.subRow}>
+                        <dt className={styles.subLabel}>{t('settings.cascadeTransport')}</dt>
+                        <dd className={`${styles.subValue} ${styles.subValueBox}`}>
+                          {cascade?.transport || 'tcp'}
+                        </dd>
+                      </div>
+                      <div className={styles.subRow}>
+                        <dt className={styles.subLabel}>{t('settings.cascadeSni')}</dt>
+                        <dd className={`${styles.subValue} ${styles.subValueBox}`}>
+                          {cascade?.sni || '—'}
+                        </dd>
+                      </div>
+                    </dl>
+                    <p className={styles.subNotice}>
+                      {cascade?.enabled
+                        ? t('settings.cascadeEnabledHint')
+                        : t('settings.cascadeConfiguredHint')}
+                    </p>
+                  </>
+                ) : (
+                  <p className={styles.subNotice}>{t('settings.cascadeNotConfiguredNote')}</p>
+                )}
+
+                {cascadeError && <p className={styles.error}>{cascadeError}</p>}
+
+                <div className={styles.subActions}>
+                  <Button
+                    size="sm"
+                    variant={cascade?.enabled ? 'secondary' : 'primary'}
+                    isDisabled={cascadeBusy || cascade?.configured !== true}
+                    onPress={() => void toggleCascade(cascade?.enabled !== true)}
+                  >
+                    {cascadeBusy
+                      ? t('settings.cascadeBusy')
+                      : cascade?.enabled
+                        ? t('settings.cascadeDisable')
+                        : t('settings.cascadeEnable')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    isDisabled={cascadeBusy}
+                    onPress={() => void refreshCascade()}
+                  >
+                    <RefreshCw size={14} />
+                    {t('settings.cascadeRefresh')}
+                  </Button>
+                </div>
+                <p className={styles.fpNote}>{t('settings.cascadeCliHint')}</p>
               </section>
 
             <section className={styles.subCard}>

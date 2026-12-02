@@ -7,6 +7,7 @@ import type {
   BackendStartResult,
   BackendStatusResult,
   BackendToggleResult,
+  CascadeStatusResult,
   DeployEvent,
   Dns01RepairResult,
   Dns01StatusResult,
@@ -234,7 +235,15 @@ const api: ElectronAPI = {
       serverId: string,
       access: SshAccessInput,
       mode: WarpMode
-    ): Promise<WarpModeResult> => ipcRenderer.invoke('backends:warpMode', serverId, access, mode)
+    ): Promise<WarpModeResult> => ipcRenderer.invoke('backends:warpMode', serverId, access, mode),
+    cascadeStatus: (serverId: string, access: SshAccessInput): Promise<CascadeStatusResult> =>
+      ipcRenderer.invoke('backends:cascadeStatus', serverId, access),
+    cascadeToggle: (
+      serverId: string,
+      access: SshAccessInput,
+      on: boolean
+    ): Promise<CascadeStatusResult> =>
+      ipcRenderer.invoke('backends:cascadeToggle', serverId, access, on)
   },
 
   security: {

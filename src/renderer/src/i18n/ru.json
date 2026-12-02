@@ -513,6 +513,25 @@
     "warpModeSetToast": "Режим WARP применён",
     "warpUnstableNote": "WARP бесплатен, но это чужая инфраструктура: он периодически недоступен по 30-60 секунд. Поэтому для игр выбран режим с прямым выходом.",
     "warpBadgeAll": "весь трафик",
-    "warpBadgeGames": "игры напрямую"
+    "warpBadgeGames": "игры напрямую",
+    "cascadeTitle": "Выход через каскад",
+    "cascadeSubtitle": "Клиенты подключаются к этому серверу, а сайты видят зарубежную ноду",
+    "cascadeOn": "включён",
+    "cascadeOff": "выключен",
+    "cascadeNotConfigured": "не настроен",
+    "cascadeEnable": "Включить каскад",
+    "cascadeDisable": "Выключить каскад",
+    "cascadeBusy": "Применяю…",
+    "cascadeRefresh": "Обновить",
+    "cascadeFailed": "Не удалось изменить каскад",
+    "cascadeAddress": "Upstream-нода",
+    "cascadeTransport": "Транспорт",
+    "cascadeSni": "SNI",
+    "cascadeEnabledHint": "Трафик выходит через зарубежную ноду: адрес входа на той стороне не появляется. WARP при этом выключен.",
+    "cascadeConfiguredHint": "Параметры upstream заданы, но каскад выключен: трафик выходит с адреса этого сервера.",
+    "cascadeNotConfiguredNote": "Каскад не настроен. Задайте зарубежный выход командой в терминале, затем включите его здесь.",
+    "cascadeCliHint": "Настроить выход: sudo xrayebator cascade upstream --uri VLESS",
+    "cascadeOnToast": "Каскад включён",
+    "cascadeOffToast": "Каскад выключен"
   }
 }

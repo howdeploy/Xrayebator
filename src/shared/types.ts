@@ -315,6 +315,24 @@ export interface WarpModeResult {
   error?: string
 }
 
+/**
+ * Каскад: трафик клиентов выходит через отдельную зарубежную ноду, поэтому
+ * адрес входа не совпадает с адресом, который видят сайты. Альтернатива WARP
+ * в тех же настройках выхода — оператор выбирает один из двух вариантов.
+ */
+export interface CascadeStatusResult {
+  ok: boolean
+  /** Upstream-нода настроена (есть файл с параметрами). */
+  configured: boolean
+  /** Каскад реально включён в config.json. */
+  enabled: boolean
+  address?: string | null
+  port?: number | null
+  transport?: string | null
+  sni?: string | null
+  error?: string
+}
+
 export interface ServerProfile {
   name: string
   uuid: string
@@ -853,5 +871,13 @@ export interface ElectronAPI {
       access: SshAccessInput,
       mode: WarpMode
     ) => Promise<WarpModeResult>
+    /** Состояние каскада: настроен ли upstream и включён ли маршрут. */
+    cascadeStatus: (serverId: string, access: SshAccessInput) => Promise<CascadeStatusResult>
+    /** Включить/выключить каскад. Меняет routing и перезапускает Xray. */
+    cascadeToggle: (
+      serverId: string,
+      access: SshAccessInput,
+      on: boolean
+    ) => Promise<CascadeStatusResult>
   }
 }

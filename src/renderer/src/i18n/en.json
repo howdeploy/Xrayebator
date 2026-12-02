@@ -513,6 +513,25 @@
     "warpModeSetToast": "WARP mode applied",
     "warpUnstableNote": "WARP is free but it is somebody else's infrastructure: it goes unreachable for 30-60 seconds at a time. That is why the gaming mode keeps games on the direct path.",
     "warpBadgeAll": "all traffic",
-    "warpBadgeGames": "games direct"
+    "warpBadgeGames": "games direct",
+    "cascadeTitle": "Egress through a cascade",
+    "cascadeSubtitle": "Clients connect to this server, destinations see the foreign node",
+    "cascadeOn": "enabled",
+    "cascadeOff": "disabled",
+    "cascadeNotConfigured": "not configured",
+    "cascadeEnable": "Enable cascade",
+    "cascadeDisable": "Disable cascade",
+    "cascadeBusy": "Applying…",
+    "cascadeRefresh": "Refresh",
+    "cascadeFailed": "Could not change the cascade",
+    "cascadeAddress": "Upstream node",
+    "cascadeTransport": "Transport",
+    "cascadeSni": "SNI",
+    "cascadeEnabledHint": "Traffic leaves through the foreign node: the ingress address never appears on the far side. WARP is off while this is on.",
+    "cascadeConfiguredHint": "The upstream is configured but the cascade is off: traffic leaves from this server's own address.",
+    "cascadeNotConfiguredNote": "The cascade is not configured. Set the foreign egress from the terminal, then enable it here.",
+    "cascadeCliHint": "Set the egress: sudo xrayebator cascade upstream --uri VLESS",
+    "cascadeOnToast": "Cascade enabled",
+    "cascadeOffToast": "Cascade disabled"
   }
 }

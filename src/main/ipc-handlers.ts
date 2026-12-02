@@ -748,6 +748,21 @@ export function registerIpcHandlers({ store }: IpcContext): void {
     }
   )
 
+  ipcMain.handle('backends:cascadeStatus', async (_e, serverId: string, access: SshAccessInput) => {
+    const manager = await backendManagerFor(serverId, access)
+    return manager.cascadeStatus()
+  })
+
+  // Каскад, как и WARP, переписывает catch-all и перезапускает Xray: после
+  // успеха GUI обязан перечитать профили.
+  ipcMain.handle(
+    'backends:cascadeToggle',
+    async (_e, serverId: string, access: SshAccessInput, on: boolean) => {
+      const manager = await backendManagerFor(serverId, access)
+      return manager.cascadeToggle(Boolean(on))
+    }
+  )
+
   ipcMain.handle(
     'backends:hysteria2Install',
     async (_e, serverId: string, access: SshAccessInput, grantAll: boolean) => {
