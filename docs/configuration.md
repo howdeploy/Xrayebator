@@ -792,6 +792,14 @@ unreachable: a run of consecutive requests can fail for tens of seconds and then
 For an interactive game that is worse than the extra latency, so game traffic is deliberately kept
 off WARP while browsing and applications still exit through Cloudflare.
 
+WARP also degrades under **concurrent** load, which matters when reading test output. `channel-test`
+starts one client per route, so a full seven-route profile means seven simultaneous tunnels. Measured
+on a live host in `games-direct`: the first pass returned 3 of 7 routes (the slow ones burning 5-10 s
+each before timing out), while the immediately following passes returned 7 of 7 at 450-590 ms. With
+`warp-mode off` the same profile answered 7 of 7 on every pass. A single failing `channel-test` run with
+WARP enabled is therefore not evidence of a broken route — warm up first and repeat before drawing a
+conclusion. A single sequential client is unaffected and stays responsive in every mode.
+
 Two operational notes. First, `reserved` (three bytes taken from the registration `client_id`) is
 mandatory — WARP does not answer without it; if the Cloudflare API does not return `client_id`, the
 manager falls back to `[0,0,0]`, which works but can be less stable. Second, WARP is somebody else's
