@@ -144,6 +144,9 @@ is a client-side profile/route setting; changing it does not restart Xray or alt
 | `sudo xrayebator warp-setup [--force]` | Register a Cloudflare WARP device and store its keys `0600` in `/usr/local/etc/xrayebator/warp/`; installs `wgcf` on demand. Idempotent (`already: true`); `--force` registers a new device. Prints JSON |
 | `sudo xrayebator warp-mode all\|games-direct\|off` | Point the catch-all at WARP (`all`), keep `geosite:category-games` on the direct path and send the rest through WARP (`games-direct`), or return the catch-all to `direct` (`off`). Backs up the config, validates it and restarts Xray; prints JSON |
 | `sudo xrayebator warp-status` | Print WARP state as JSON: `configured`, `mode`, `applied` |
+| `sudo xrayebator cascade status` | Print cascade state as JSON: `configured`, `enabled`, `address`, `port`, `transport`, `sni` |
+| `sudo xrayebator cascade upstream --uri VLESS\|--file JSON` | Store the foreign egress node (`0600`); validates before replacing, and re-applies when the cascade is already running |
+| `sudo xrayebator cascade on\|off` | Move the catch-all to `cascade-upstream` or back to `direct`; `off` also removes both cascade outbounds and their rules |
 | `sudo xrayebator backend-status` | Print the multi-protocol backend registry status as JSON (`{"ok":true,"backends":{…}}`) |
 | `sudo xrayebator backend-start --type hysteria2\|awg` | Start an installed backend whose unit is not active (after a reboot or a manual stop): loads the kernel module for AWG, starts the unit, verifies the interface; prints JSON (`already: true` when it was running). The GUI button **Start** calls exactly this |
 | `sudo xrayebator hysteria2-install [--port P] [--grant-all]` | Install the Hysteria 2 UDP backend: binary from `HyNetworks/hysteria` releases (SHA-256 verified), dedicated `hysteria` service user, own systemd unit with `CAP_NET_BIND_SERVICE`, QUIC sysctl buffers, adaptive TLS (subscription Let's Encrypt cert with a renewal deploy-hook, otherwise self-signed); default UDP port 443; prints JSON (`already: true` when installed) |
@@ -711,18 +714,46 @@ connecting to the current VPS:
 client → current VPS → foreign VLESS Reality upstream → internet
 ```
 
-Menu item `8` stores the parameters in `/usr/local/etc/xray/upstreams/cascade.json`, adds the
-`cascade-upstream` outbound and switches only the `network=tcp,udp` catch-all rule.
+Destinations see the **foreign** node, never the ingress address. That is the whole point: the address
+clients connect to does not appear on the far side, so it survives the reporting that burns a plain
+VPN. What the cascade does **not** do is make the ingress unblockable — if the ingress itself is
+burned the links have to change. It separates the expensive thing (the ingress and its issued links)
+from the cheap thing (the egress, which is replaced on its own).
+
+WARP and the cascade solve the same problem and are **mutually exclusive**: both rewrite the
+`network=tcp,udp` catch-all, so enabling one replaces the other. Pick one per server.
+
+### CLI
+
+```bash
+sudo xrayebator cascade status                                 # JSON: configured / enabled / upstream
+sudo xrayebator cascade upstream --uri 'vless://…'             # set the foreign egress
+sudo xrayebator cascade upstream --file /root/upstream.json    # or from a validated JSON file
+sudo xrayebator cascade on                                     # catch-all → cascade-upstream
+sudo xrayebator cascade off                                    # catch-all → direct
+```
+
+Parameters are stored in `/usr/local/etc/xray/upstreams/cascade.json` (`0600`). A failed
+`cascade upstream` leaves the previous node untouched: the candidate is validated before it replaces
+the file, and when the cascade is already running the new upstream is applied under a transaction
+backup with rollback. `cascade off` returns the catch-all to `direct` and removes both cascade
+outbounds and their rules.
 
 Two upstream types are supported: VLESS Reality over TCP, including Vision and XUDP, and XHTTP. The
-menu accepts a ready `vless://` link and carries transport-specific parameters automatically;
-manual entry needs `address`, `port`, `uuid`, `publicKey`, `shortId`, SNI and fingerprint. When the
-cascade is already active, switching the upstream rebuilds the outbound and routing and restarts
-Xray — no separate disable and enable is needed.
+menu accepts a ready `vless://` link and carries transport-specific parameters automatically; manual
+entry needs `address`, `port`, `uuid`, `publicKey`, `shortId`, SNI and fingerprint. When the cascade
+is already active, switching the upstream rebuilds the outbound and routing and restarts Xray — no
+separate disable and enable is needed.
 
-Disabling the cascade removes the `cascade-upstream` outbound and returns the catch-all to `direct`.
-Item `10` configures the other side: it turns the current VPS into the foreign node that a cascade
-from another server connects to.
+### Desktop
+
+The **Security and TLS** panel carries a cascade card next to the WARP card: state, upstream address,
+transport and SNI, plus enable/disable and refresh. Both cards re-read each other after a change,
+because the two modes cannot be on at once. Registering the upstream itself stays in the terminal —
+it is a one-off step with a VLESS link, and the card shows the exact command.
+
+Menu item `10` configures the other side: it turns the current VPS into the foreign node that a
+cascade from another server connects to.
 
 For a separate Russian ingress that routes selected destinations locally and sends other traffic
 through a restricted foreign node, see [Private cascade deployment](private-cascade.md).

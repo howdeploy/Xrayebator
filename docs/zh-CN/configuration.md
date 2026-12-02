@@ -132,6 +132,9 @@ Xrayebator 不会更改主机的 TCP 拥塞控制算法，也不会写入或应�
 | `sudo xrayebator warp-setup [--force]` | 注册 Cloudflare WARP 设备并将密钥以 `0600` 保存在 `/usr/local/etc/xrayebator/warp/`；按需安装 `wgcf`。幂等（`already: true`），`--force` 重新注册。输出 JSON |
 | `sudo xrayebator warp-mode all\|games-direct\|off` | 将 catch-all 指向 WARP（`all`）；`geosite:category-games` 直连、其余走 WARP（`games-direct`）；或把 catch-all 恢复为 `direct`（`off`）。备份配置、校验并重启 Xray；输出 JSON |
 | `sudo xrayebator warp-status` | 以 JSON 输出 WARP 状态：`configured`、`mode`、`applied` |
+| `sudo xrayebator cascade status` | 以 JSON 输出级联状态：`configured`、`enabled`、`address`、`port`、`transport`、`sni` |
+| `sudo xrayebator cascade upstream --uri VLESS\|--file JSON` | 设置境外出口节点（`0600`）；替换前先校验，级联已启用时自动重新应用 |
+| `sudo xrayebator cascade on\|off` | 把兜底规则切到 `cascade-upstream` 或改回 `direct`；`off` 同时移除两个级联出站及其规则 |
 | `sudo xrayebator backend-status` | 以 JSON 输出多协议后端注册表状态（`{"ok":true,"backends":{…}}`） |
 | `sudo xrayebator backend-start --type hysteria2\|awg` | 启动已安装但单元未激活的后端（重启或手动停止之后）：AWG 会先加载内核模块，再启动单元并验证接口；输出 JSON（本来就运行时返回 `already: true`）。GUI 的 **启动** 按钮调用的就是它 |
 | `sudo xrayebator hysteria2-install [--port P] [--grant-all]` | 安装 Hysteria 2 UDP 后端：从 `HyNetworks/hysteria` 官方 release 下载二进制（SHA-256 校验）、专用 `hysteria` 服务账户、独立 systemd 单元（`CAP_NET_BIND_SERVICE`）、QUIC sysctl 缓冲、自适应 TLS（优先复用订阅的 Let's Encrypt 证书并附续期 deploy-hook，否则自签）；UDP 端口默认 443；输出 JSON（已安装时 `already: true`） |
@@ -605,21 +608,39 @@ nginx，也不会用 IP 覆盖订阅标记（否则 GUI 会拿到一个失效的
 客户端 → 当前 VPS → 境外 VLESS Reality 上游 → 互联网
 ```
 
-菜单第 `8` 项把参数保存到 `/usr/local/etc/xray/upstreams/cascade.json`，
-添加 `cascade-upstream` 出站，并且只切换 `network=tcp,udp` 这条兜底规则。
+目标网站看到的是**境外**节点，而不是入口地址。这正是它的意义：客户端连接的地址不会出现在对端，
+因此能承受那种"上报地址"从而烧掉普通 VPN 的情况。级联**不能**做到的是让入口本身不可被封：如果
+入口被烧，链接仍须更换。它把昂贵的部分（入口与已签发的链接）与廉价的部分（可单独更换的出口）分开。
 
-支持两种上游类型：VLESS Reality over TCP（含 Vision 与 XUDP）以及 XHTTP。
-菜单可以直接接受现成的 `vless://` 链接并自动迁移与传输相关的参数；手工输入时需要
-`address`、`port`、`uuid`、`publicKey`、`shortId`、SNI 和指纹。
-如果级联已经启用，更换上游会重建出站与路由并重启 Xray，无需先关闭再开启。
+WARP 与级联解决同一问题且**互斥**：两者都会重写 `network=tcp,udp` 兜底规则，启用其一会替换另一个。
+每台服务器只应选择其中一种。
 
-关闭级联会移除 `cascade-upstream` 出站，并把兜底规则改回 `direct`。
-运行时的配置改动经过 `backup_config`、`safe_jq_write` 与 `safe_restart_xray`；安装程序与项目更新有各自的校验、重启和回滚路径。
+### CLI
+
+```bash
+sudo xrayebator cascade status                                 # JSON：configured / enabled / upstream
+sudo xrayebator cascade upstream --uri 'vless://…'             # 设置境外出口
+sudo xrayebator cascade upstream --file /root/upstream.json    # 或使用已准备的 JSON
+sudo xrayebator cascade on                                     # 兜底规则 → cascade-upstream
+sudo xrayebator cascade off                                    # 兜底规则 → direct
+```
+
+参数保存在 `/usr/local/etc/xray/upstreams/cascade.json`（`0600`）。`cascade upstream` 失败时不会
+触碰原有节点：候选配置在替换文件前先经校验；若级联已启用，新上游在事务备份下应用，失败则回滚。
+`cascade off` 把兜底规则改回 `direct`，并移除两个级联出站及其规则。
+
+支持两种上游类型：VLESS Reality over TCP（含 Vision 与 XUDP）以及 XHTTP。菜单可以直接接受现成的
+`vless://` 链接并自动迁移与传输相关的参数；手工输入时需要 `address`、`port`、`uuid`、
+`publicKey`、`shortId`、SNI 和指纹。如果级联已经启用，更换上游会重建出站与路由并重启 Xray，
+无需先关闭再开启。
+
+### 桌面
+
+「安全与 TLS」面板中 WARP 卡片旁新增级联卡片：状态、上游地址、传输与 SNI，以及启用与刷新。
+两张卡片在变更后互相重读状态，因为两种模式不能同时生效。注册上游节点仍在终端进行——那是一次性
+步骤且涉及 VLESS 链接，卡片中给出了现成命令。
 
 第 `10` 项配置的是另一侧：把当前 VPS 变成境外节点，供另一台服务器的级联连入。
-
-通过俄罗斯入口对目的地进行分流并连接受限境外节点的部署方式，见[私有级联部署](private-cascade.md)。
-
 ## WARP 作为出口地址
 
 级联需要第二台服务器。更省事的方式是让用户流量经 Cloudflare WARP 出去：对端看到的是 Cloudflare

@@ -147,6 +147,9 @@ legacy-файлы и блоки, ранее созданные Xrayebator, и с
 | `sudo xrayebator warp-setup [--force]` | Зарегистрировать устройство Cloudflare WARP и сохранить ключи `0600` в `/usr/local/etc/xrayebator/warp/`; при необходимости ставит `wgcf`. Идемпотентно (`already: true`), `--force` регистрирует новое устройство. Печатает JSON |
 | `sudo xrayebator warp-mode all\|games-direct\|off` | Направить catch-all в WARP (`all`), оставить `geosite:category-games` на прямом пути и остальное пустить через WARP (`games-direct`) либо вернуть catch-all в `direct` (`off`). Делает бэкап конфига, валидирует и перезапускает Xray; печатает JSON |
 | `sudo xrayebator warp-status` | Состояние WARP в JSON: `configured`, `mode`, `applied` |
+| `sudo xrayebator cascade status` | Состояние каскада в JSON: `configured`, `enabled`, `address`, `port`, `transport`, `sni` |
+| `sudo xrayebator cascade upstream --uri VLESS\|--file JSON` | Задать зарубежную выходную ноду (`0600`); валидирует до замены и переприменяет, если каскад уже включён |
+| `sudo xrayebator cascade on\|off` | Перевести catch-all в `cascade-upstream` или обратно в `direct`; `off` также удаляет оба каскадных outbound-а и их правила |
 | `sudo xrayebator backend-status` | Статус реестра мультипротокольных бэкендов в JSON (`{"ok":true,"backends":{…}}`) |
 | `sudo xrayebator backend-start --type hysteria2\|awg` | Поднять установленный бэкенд, у которого юнит не активен (после перезагрузки или ручной остановки): для AWG грузит модуль ядра, запускает юнит, проверяет интерфейс; JSON (`already: true`, если он и так работал). Кнопка **Запустить** в GUI вызывает ровно это |
 | `sudo xrayebator hysteria2-install [--port P] [--grant-all]` | Установить UDP-бэкенд Hysteria 2: бинарник из релизов `HyNetworks/hysteria` (SHA-256), выделенный пользователь `hysteria`, свой systemd-юнит с `CAP_NET_BIND_SERVICE`, QUIC-sysctl буферы, адаптивный TLS (сертификат подписки Let's Encrypt + deploy-hook, иначе self-signed); UDP-порт 443 по умолчанию; JSON (`already: true` если уже стоит) |
@@ -703,23 +706,46 @@ IP-таймер shortlived-сертификатов ставится тольк�
 клиент → текущий VPS → зарубежный VLESS Reality upstream → интернет
 ```
 
-Меню `8` сохраняет параметры в `/usr/local/etc/xray/upstreams/cascade.json`, добавляет outbound
-`cascade-upstream` и переключает только catch-all правило `network=tcp,udp`.
+Конечные сайты видят **зарубежную** ноду, а не адрес входа. В этом весь смысл: адрес, к которому
+подключаются клиенты, не появляется на той стороне, поэтому переживает сдачу адреса, которая
+выжигает обычный VPN. Чего каскад **не** делает — он не делает вход неуязвимым: если выжгут сам
+вход, ссылки придётся менять. Он разделяет дорогое (вход и выданные ссылки) и дешёвое (выход,
+который меняется отдельно).
+
+WARP и каскад решают одну задачу и **взаимоисключающи**: оба переписывают catch-all
+`network=tcp,udp`, поэтому включение одного заменяет другое. На сервере выбирайте один вариант.
+
+### CLI
+
+```bash
+sudo xrayebator cascade status                                 # JSON: configured / enabled / upstream
+sudo xrayebator cascade upstream --uri 'vless://…'             # задать зарубежный выход
+sudo xrayebator cascade upstream --file /root/upstream.json    # или из подготовленного JSON
+sudo xrayebator cascade on                                     # catch-all → cascade-upstream
+sudo xrayebator cascade off                                    # catch-all → direct
+```
+
+Параметры лежат в `/usr/local/etc/xray/upstreams/cascade.json` (`0600`). Неудачный
+`cascade upstream` не трогает прежнюю ноду: кандидат валидируется до замены файла, а если каскад
+уже включён, новый upstream применяется под транзакционным бэкапом с откатом. `cascade off`
+возвращает catch-all в `direct` и удаляет оба каскадных outbound-а вместе с их правилами.
 
 Поддерживаются upstream двух типов: VLESS Reality over TCP, включая Vision и XUDP, и XHTTP. Меню
 принимает готовую ссылку `vless://` и переносит transport-специфичные параметры само; при ручном
-вводе нужны `address`, `port`, `uuid`, `publicKey`, `shortId`, SNI и fingerprint. Если каскад уже
-активен, смена upstream пересобирает outbound и routing и перезапускает Xray — отдельно выключать и
-включать не требуется.
+вводе нужны `address`, `port`, `uuid`, `publicKey`, `shortId`, SNI и fingerprint. Если
+каскад уже активен, смена upstream пересобирает outbound и routing и перезапускает Xray — отдельно
+выключать и включать не требуется.
 
-Отключение каскада удаляет outbound `cascade-upstream` и возвращает catch-all в `direct`.
+### Десктоп
 
-Пункт `10` настраивает обратную сторону: делает из текущего VPS зарубежную ноду, к которой
+В панели «Безопасность и TLS» рядом с карточкой WARP есть карточка каскада: состояние, адрес
+upstream-ноды, транспорт и SNI, а также включение и обновление. Обе карточки перечитывают друг
+друга после изменения, потому что одновременно эти режимы работать не могут. Регистрация
+upstream-ноды остаётся в терминале: это разовый шаг со ссылкой VLESS, и в карточке показана готовая
+команда.
+
+Пункт 10 настраивает обратную сторону: делает из текущего VPS зарубежную ноду, к которой
 подключается каскад с другого сервера.
-
-Для отдельного российского входа с локальным выходом по выбранным правилам и закрытым зарубежным
-узлом см. [Развертывание частного каскада](private-cascade.md).
-
 ## WARP как выходной адрес
 
 Каскаду нужен второй сервер. Более дешёвый способ перестать светить адрес входа — выпускать
