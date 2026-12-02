@@ -18,7 +18,12 @@ NC='\033[0m'
 # GitHub репозиторий
 GITHUB_USER="howdeploy"
 GITHUB_REPO="Xrayebator"
-GITHUB_BRANCH="main"
+# Ветка, из которой ставится сам менеджер. Переопределяемая: иначе запуск
+# install.sh из dev-чекаута всё равно притаскивал бинарь из main, и сервер
+# получал код на десятки коммитов старше того, что тестировали (на живом хосте
+# в /usr/local/bin/xrayebator не было ContentPaddingAddition при 8 вхождениях
+# в исходнике — AWG поднимался как 3.1 без транспортной группы).
+GITHUB_BRANCH="${XRAYEBATOR_BRANCH:-main}"
 RAW_BASE_URL="https://raw.githubusercontent.com/${GITHUB_USER}/${GITHUB_REPO}/${GITHUB_BRANCH}"
 
 # Пути
