@@ -74,6 +74,11 @@ UDP 辅助程序的测试和真实 Xray 运行时测试需要 `python3`。直接
 | `test-sni-reachability.sh` | 默认 SNI 的选择：不可达的默认值（或 `sni_list.txt` 首行）被第一个可达候选替换、全部不可达时回退到原默认值（不让探测破坏隔离主机上的部署）、结果按 SNI 缓存；同时覆盖探针判据（完整 TLS 1.3 + 已验证证书 + HTTP 应答）与候选顺序的上限 |
 
 > 静态测试不能替代一次性 VPS 上的实测：创建与删除配置档、校验配置、重启服务、回滚以及真实客户端连接。
+>
+> 该测试集并非自封闭的——请在一次性主机或容器中运行。以下两点来自在真实服务器上的运行：
+> `test-ssh-protect.sh` 会走真实的 `--disable` 路径，即停止并禁用 `fail2ban`（跑完请重新启用）；
+> `test-hysteria2-lifecycle.sh` 期望主机上不存在订阅用的 Let's Encrypt 证书——当证书真实存在时，
+> `_hysteria2_tls_mode_detect` 会正确返回 `le <domain>`，而测试期望 `selfsigned`。
 
 `udp-runtime` CI 任务会使用 SHA-256 校验后的官方 Xray 26.6.27 和 26.10.31 运行 `test-private-cascade-udp-runtime.py`。本地接收端和严格限定的测试例外用于检查真实 UDP 出站源地址、同一 XUDP 会话内的目标切换、响应、QUIC 目标改写和故障行为。在 Linux 上运行 `python3 validation/test-private-cascade-udp-runtime.py --repo "$PWD" --xray /path/to/xray --local-ip 127.0.0.2`，二进制文件旁需有 geo 数据。在其他系统上使用已有的非 `127.0.0.1` 本机 IPv4，通过 `--bash` 指定 Bash 4+，并将 GNU coreutils 放入 PATH。保持现有网络地址配置。另行验证服务商防火墙和真实客户端。
 >
