@@ -7784,12 +7784,19 @@ warp_mode_apply() {
       def catch_all:
         (.type == "field" and (.network // "") == "tcp,udp"
          and (.domain // null) == null and (.ip // null) == null and (.port // null) == null);
+      # Правило игр тоже принадлежит менеджеру: без этого повторный warp-mode
+      # добавлял его заново, и после трёх переключений в config.json лежало три
+      # одинаковых geosite:category-games (проверено на живом хосте).
+      def warp_game_rule:
+        ((.domain // []) | index("geosite:category-games")) != null;
+      def warp_managed_rule:
+        (catch_all or warp_game_rule);
       .outbounds = ((.outbounds // []) | map(select(.tag != "warp-out" and .tag != "warp-games-direct"))) |
       .outbounds += [
         {tag:"warp-games-direct", protocol:"freedom"},
         $ob
       ] |
-      .routing.rules = [ (.routing.rules // [])[] | select(catch_all | not) ] |
+      .routing.rules = [ (.routing.rules // [])[] | select(warp_managed_rule | not) ] |
       .routing.rules += (
         if $mode == "off" then
           [{type:"field", network:"tcp,udp", outboundTag:"direct"}]
