@@ -9,9 +9,39 @@ import type {
   BackendStartResult,
   BackendStatusResult,
   BackendToggleResult,
+  CascadeStatusResult,
   Hysteria2LinkResult,
-  Hysteria2SubbodyResult
+  Hysteria2SubbodyResult,
+  WarpMode,
+  WarpModeResult,
+  WarpStatusResult
 } from '@shared/types'
+
+/** Форма ответа `xrayebator cascade ...` до нормализации. */
+interface CascadePayload {
+  ok?: boolean
+  configured?: boolean
+  enabled?: boolean
+  address?: string | null
+  port?: number | null
+  transport?: string | null
+  sni?: string | null
+  error?: string
+}
+
+/** Единая нормализация: оба метода каскада возвращают один и тот же тип. */
+function toCascadeResult(payload: CascadePayload): CascadeStatusResult {
+  return {
+    ok: payload.ok === true,
+    configured: payload.configured === true,
+    enabled: payload.enabled === true,
+    address: payload.address ?? null,
+    port: payload.port ?? null,
+    transport: payload.transport ?? null,
+    sni: payload.sni ?? null,
+    error: payload.error
+  }
+}
 
 /**
  * Разбор вывода `xrayebator backend-status`. Реестр может быть пустым объектом
@@ -275,6 +305,106 @@ export class BackendManager {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       return { ok: false, error: message }
+    }
+  }
+
+  /**
+   * Состояние Cloudflare WARP (выходной адрес вместо собственного IP сервера).
+   * `configured` — есть зарегистрированное устройство, `mode` — выбранный режим,
+   * `applied` — outbound реально присутствует в config.json.
+   */
+  async warpStatus(): Promise<WarpStatusResult> {
+    try {
+      const payload = extractJson(await this.run(['warp-status'])) as {
+        ok?: boolean
+        configured?: boolean
+        mode?: string
+        applied?: boolean
+        mtu?: number
+        endpoint?: string
+        error?: string
+      }
+      const mode = (payload.mode ?? 'off') as WarpMode
+      return {
+        ok: payload.ok === true,
+        configured: payload.configured === true,
+        mode: mode === 'all' || mode === 'games-direct' ? mode : 'off',
+        applied: payload.applied === true,
+        mtu: payload.mtu,
+        endpoint: payload.endpoint,
+        error: payload.error
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return { ok: false, configured: false, mode: 'off', applied: false, error: message }
+    }
+  }
+
+  /**
+   * Регистрация устройства WARP. Идемпотентно на стороне сервера: повторный
+   * вызов вернёт `already: true`, а `force` перерегистрирует устройство (старые
+   * ключи станут недействительны — выданных клиентам .conf это не касается).
+   */
+  async warpSetup(force = false): Promise<BackendSimpleResult> {
+    try {
+      const args = force ? ['warp-setup', '--force'] : ['warp-setup']
+      const payload = extractJson(await this.run(args)) as {
+        ok?: boolean
+        already?: boolean
+        registered?: boolean
+        error?: string
+      }
+      return { ok: payload.ok === true, already: payload.already, error: payload.error }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return { ok: false, error: message }
+    }
+  }
+
+  /**
+   * Переключение режима выхода. `all` — весь трафик через WARP; `games-direct`
+   * — игры (geosite:category-games) напрямую, остальное через WARP; `off` —
+   * вернуть catch-all в direct. Меняет routing и перезапускает Xray.
+   */
+  async warpMode(mode: WarpMode): Promise<WarpModeResult> {
+    try {
+      const payload = extractJson(await this.run(['warp-mode', mode])) as {
+        ok?: boolean
+        mode?: string
+        error?: string
+      }
+      return { ok: payload.ok === true, mode: payload.mode as WarpMode | undefined, error: payload.error }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return { ok: false, error: message }
+    }
+  }
+
+  /**
+   * Состояние каскада. Отдельный тип, а не WarpStatusResult: у каскада нет
+   * режимов, зато есть адрес и транспорт upstream-ноды.
+   */
+  async cascadeStatus(): Promise<CascadeStatusResult> {
+    try {
+      const payload = extractJson(await this.run(['cascade', 'status'])) as CascadePayload
+      return toCascadeResult(payload)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return { ok: false, configured: false, enabled: false, error: message }
+    }
+  }
+
+  /**
+   * Включение/выключение каскада. Меняет routing и перезапускает Xray на
+   * сервере, поэтому вызывающий перечитывает профили после успеха.
+   */
+  async cascadeToggle(on: boolean): Promise<CascadeStatusResult> {
+    try {
+      const payload = extractJson(await this.run(['cascade', on ? 'on' : 'off'])) as CascadePayload
+      return toCascadeResult(payload)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return { ok: false, configured: false, enabled: false, error: message }
     }
   }
 }

@@ -1,7 +1,7 @@
 {
   "name": "xrayebator",
-  "version": "0.7.3",
-  "description": "Xrayebator Desktop — админ-панель развёртки VPN-сервера на VPS",
+  "version": "0.7.5-beta.2",
+  "description": "Xrayebator Desktop вЂ” Р°РґРјРёРЅ-РїР°РЅРµР»СЊ СЂР°Р·РІС‘СЂС‚РєРё VPN-СЃРµСЂРІРµСЂР° РЅР° VPS",
   "main": "out/main/index.js",
   "author": "Xrayebator",
   "license": "MIT",

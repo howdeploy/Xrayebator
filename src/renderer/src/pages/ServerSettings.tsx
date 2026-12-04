@@ -37,12 +37,15 @@ import type {
   BackendEntry,
   BackendStatusResult,
   Dns01StatusResult,
+  CascadeStatusResult,
   ProfilePqResult,
   Server,
   ServerProfile,
   SniEntry,
   SshAccessInput,
-  SshProtectStatusResult
+  SshProtectStatusResult,
+  WarpMode,
+  WarpStatusResult
 } from '@shared/types'
 import { isDns01Ready, type Dns01Input, type Dns01Provider } from '@shared/dns01'
 import { describeExpire, isFutureDate, presetDate } from '@shared/expire'
@@ -353,6 +356,15 @@ export function ServerPage({
   const [sshProtect, setSshProtect] = useState<SshProtectStatusResult | null>(null)
   const [sshProtectBusy, setSshProtectBusy] = useState(false)
   const [sshProtectError, setSshProtectError] = useState<string | null>(null)
+  // WARP как выходной адрес: состояние устройства и выбранный режим выхода.
+  const [warp, setWarp] = useState<WarpStatusResult | null>(null)
+  const [warpBusy, setWarpBusy] = useState(false)
+  const [warpError, setWarpError] = useState<string | null>(null)
+  // Каскад — второй вариант выходного маршрута: трафик уходит через отдельную
+  // зарубежную ноду, поэтому адрес входа не совпадает с адресом на той стороне.
+  const [cascade, setCascade] = useState<CascadeStatusResult | null>(null)
+  const [cascadeBusy, setCascadeBusy] = useState(false)
+  const [cascadeError, setCascadeError] = useState<string | null>(null)
   const [pqTarget, setPqTarget] = useState<ServerProfile | null>(null)
   const [pqTransport, setPqTransport] = useState<string>('tcp')
   const [pqBusy, setPqBusy] = useState(false)
@@ -423,6 +435,27 @@ export function ServerPage({
         })
         .catch((err: unknown) =>
           setSshProtectError(err instanceof Error ? err.message : String(err))
+        )
+      // WARP — тоже best-effort: сервер со старым менеджером команды не знает,
+      // и это не должно ронять остальные секции настроек.
+      void window.api.backends
+        .warpStatus(server.id, access)
+        .then((w) => {
+          setWarp(w)
+          setWarpError(w.ok ? null : (w.error ?? null))
+        })
+        .catch((err: unknown) =>
+          setWarpError(err instanceof Error ? err.message : String(err))
+        )
+      // Каскад — так же best-effort: старый менеджер команды не знает.
+      void window.api.backends
+        .cascadeStatus(server.id, access)
+        .then((c) => {
+          setCascade(c)
+          setCascadeError(c.ok ? null : (c.error ?? null))
+        })
+        .catch((err: unknown) =>
+          setCascadeError(err instanceof Error ? err.message : String(err))
         )
       const refreshed = await window.api.servers.get(server.id)
       setHostKeyFingerprint(refreshed?.hostKeyFingerprint ?? null)
@@ -567,6 +600,101 @@ export function ServerPage({
       setSshProtectError(err instanceof Error ? err.message : String(err))
     } finally {
       setSshProtectBusy(false)
+    }
+  }
+
+  /**
+   * WARP: регистрация устройства и переключение режима выхода. Сервер меняет
+   * routing и перезапускает Xray, поэтому после успеха перечитываем профили —
+   * иначе таблица покажет старое состояние маршрутов.
+   */
+  const registerWarp = async (force: boolean): Promise<void> => {
+    if (!accessReady) {
+      setError(t('settings.errorPassword'))
+      return
+    }
+    setWarpBusy(true)
+    setWarpError(null)
+    try {
+      const res = await window.api.backends.warpSetup(server.id, access, force)
+      if (res.ok !== true) {
+        setWarpError(res.error ?? t('settings.warpFailed'))
+        return
+      }
+      const status = await window.api.backends.warpStatus(server.id, access)
+      setWarp(status)
+      toastText(t('settings.warpSetupToast'))
+    } catch (err) {
+      setWarpError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setWarpBusy(false)
+    }
+  }
+
+  const changeWarpMode = async (mode: WarpMode): Promise<void> => {
+    if (!accessReady) {
+      setError(t('settings.errorPassword'))
+      return
+    }
+    setWarpBusy(true)
+    setWarpError(null)
+    try {
+      const res = await window.api.backends.warpMode(server.id, access, mode)
+      if (res.ok !== true) {
+        setWarpError(res.error ?? t('settings.warpFailed'))
+        return
+      }
+      const status = await window.api.backends.warpStatus(server.id, access)
+      setWarp(status)
+      toastText(t('settings.warpModeSetToast'))
+    } catch (err) {
+      setWarpError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setWarpBusy(false)
+    }
+  }
+
+  /**
+   * Каскад: включение и выключение. Оба режима выхода (WARP и каскад) меняют
+   * catch-all, поэтому после успеха перечитываем статус обоих — иначе карточки
+   * показывали бы взаимоисключающее состояние одновременно.
+   */
+  const toggleCascade = async (on: boolean): Promise<void> => {
+    if (!accessReady) {
+      setError(t('settings.errorPassword'))
+      return
+    }
+    setCascadeBusy(true)
+    setCascadeError(null)
+    try {
+      const res = await window.api.backends.cascadeToggle(server.id, access, on)
+      if (res.ok !== true) {
+        setCascadeError(res.error ?? t('settings.cascadeFailed'))
+        return
+      }
+      setCascade(res)
+      const warpAfter = await window.api.backends.warpStatus(server.id, access)
+      setWarp(warpAfter)
+      toastText(on ? t('settings.cascadeOnToast') : t('settings.cascadeOffToast'))
+    } catch (err) {
+      setCascadeError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCascadeBusy(false)
+    }
+  }
+
+  /** Перечитать состояние каскада (например, после правок по SSH). */
+  const refreshCascade = async (): Promise<void> => {
+    setCascadeBusy(true)
+    setCascadeError(null)
+    try {
+      const res = await window.api.backends.cascadeStatus(server.id, access)
+      setCascade(res)
+      if (res.ok !== true) setCascadeError(res.error ?? t('settings.cascadeFailed'))
+    } catch (err) {
+      setCascadeError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCascadeBusy(false)
     }
   }
 
@@ -2543,6 +2671,248 @@ export function ServerPage({
                   </Button>
                 </div>
                 <p className={styles.fpNote}>{t('settings.sshProtectUnbanHint')}</p>
+              </section>
+
+              {/* WARP: выходной адрес вместо собственного IP сервера. Смысл —
+                  чтобы адрес, к которому подключаются клиенты, не совпадал с
+                  адресом, который видят сайты (иначе его выжигают). */}
+              <section className={styles.subCard}>
+                <div className={styles.subHead}>
+                  <span
+                    className={`${styles.subIcon} ${
+                      warp?.mode && warp.mode !== 'off'
+                        ? styles.subIconOk
+                        : warp?.configured
+                          ? styles.subIconOff
+                          : styles.subIconIdle
+                    }`}
+                  >
+                    {warp?.mode && warp.mode !== 'off' ? (
+                      <ShieldCheck size={20} />
+                    ) : (
+                      <ShieldOff size={20} />
+                    )}
+                  </span>
+                  <span className={styles.subHeadText}>
+                    <span className={styles.subTitleRow}>
+                      <span className={styles.subTitle}>{t('settings.warpTitle')}</span>
+                      <span
+                        className={`${styles.subMode} ${
+                          warp?.mode && warp.mode !== 'off'
+                            ? styles.subModeOk
+                            : warp?.configured
+                              ? styles.subModeWarn
+                              : ''
+                        }`}
+                      >
+                        {/* Бейдж — короткий статус, как «выключена» у SSH: длинный
+                            текст режима растягивал шапку и повторял строку
+                            «Режим выхода» ниже. Полное имя режима — в сетке. */}
+                        {warp?.configured
+                          ? warp?.mode === 'all'
+                            ? t('settings.warpBadgeAll')
+                            : warp?.mode === 'games-direct'
+                              ? t('settings.warpBadgeGames')
+                              : t('settings.warpOff')
+                          : t('settings.warpNotConfigured')}
+                      </span>
+                    </span>
+                    <span className={styles.subSubtitle}>{t('settings.warpSubtitle')}</span>
+                  </span>
+                </div>
+                {warp?.configured ? (
+                  <>
+                    <dl className={styles.subGrid}>
+                      <div className={styles.subRow}>
+                        <dt className={styles.subLabel}>{t('settings.warpModeLabel')}</dt>
+                        <dd className={`${styles.subValue} ${styles.subValueBox}`}>
+                          {warp?.mode === 'all'
+                            ? t('settings.warpModeAll')
+                            : warp?.mode === 'games-direct'
+                              ? t('settings.warpModeGames')
+                              : t('settings.warpModeOff')}
+                        </dd>
+                      </div>
+                      <div className={styles.subRow}>
+                        <dt className={styles.subLabel}>{t('settings.warpMtu')}</dt>
+                        <dd className={`${styles.subValue} ${styles.subValueBox}`}>
+                          {warp?.mtu ?? 1280}
+                        </dd>
+                      </div>
+                      <div className={styles.subRow}>
+                        <dt className={styles.subLabel}>{t('settings.warpEndpoint')}</dt>
+                        <dd className={`${styles.subValue} ${styles.subValueBox}`}>
+                          {warp?.endpoint ?? 'engage.cloudflareclient.com:2408'}
+                        </dd>
+                      </div>
+                    </dl>
+                    {/* Оба предупреждения — в ОДНОМ боксе: два подряд жёлтых
+                        блока выглядели как сбой вёрстки, а по смыслу это один
+                        связный текст: что даёт режим и чем за это платим. */}
+                    <p className={styles.subNotice}>
+                      {warp?.mode === 'all'
+                        ? t('settings.warpModeAllHint')
+                        : warp?.mode === 'games-direct'
+                          ? t('settings.warpModeGamesHint')
+                          : t('settings.warpModeOffHint')}{' '}
+                      {t('settings.warpUnstableNote')}
+                    </p>
+                  </>
+                ) : (
+                  <p className={styles.subNotice}>{t('settings.warpNotConfiguredNote')}</p>
+                )}
+
+                {warpError && <p className={styles.error}>{warpError}</p>}
+
+                <div className={styles.subActions}>
+                  {warp?.configured ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant={warp?.mode === 'games-direct' ? 'primary' : 'secondary'}
+                        isDisabled={warpBusy}
+                        aria-pressed={warp?.mode === 'games-direct'}
+                        onPress={() => void changeWarpMode('games-direct')}
+                      >
+                        {warpBusy ? t('settings.warpBusy') : t('settings.warpModeGames')}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={warp?.mode === 'all' ? 'primary' : 'secondary'}
+                        isDisabled={warpBusy}
+                        aria-pressed={warp?.mode === 'all'}
+                        onPress={() => void changeWarpMode('all')}
+                      >
+                        {t('settings.warpModeAll')}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={warp?.mode === 'off' ? 'primary' : 'secondary'}
+                        isDisabled={warpBusy}
+                        aria-pressed={warp?.mode === 'off'}
+                        onPress={() => void changeWarpMode('off')}
+                      >
+                        {t('settings.warpModeOff')}
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      isDisabled={warpBusy}
+                      onPress={() => void registerWarp(false)}
+                    >
+                      {warpBusy ? t('settings.warpBusy') : t('settings.warpSetup')}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    isDisabled={warpBusy}
+                    onPress={() => void registerWarp(true)}
+                  >
+                    <RefreshCw size={14} />
+                    {t('settings.warpForceSetup')}
+                  </Button>
+                </div>
+              </section>
+
+              {/* Каскад — альтернатива WARP в тех же настройках выхода. Взаимо-
+                  исключающий: включение снимает WARP, и наоборот. */}
+              <section className={styles.subCard}>
+                <div className={styles.subHead}>
+                  <span
+                    className={`${styles.subIcon} ${
+                      cascade?.enabled
+                        ? styles.subIconOk
+                        : cascade?.configured
+                          ? styles.subIconOff
+                          : styles.subIconIdle
+                    }`}
+                  >
+                    {cascade?.enabled ? <ShieldCheck size={20} /> : <ShieldOff size={20} />}
+                  </span>
+                  <span className={styles.subHeadText}>
+                    <span className={styles.subTitleRow}>
+                      <span className={styles.subTitle}>{t('settings.cascadeTitle')}</span>
+                      <span
+                        className={`${styles.subMode} ${
+                          cascade?.enabled
+                            ? styles.subModeOk
+                            : cascade?.configured
+                              ? styles.subModeWarn
+                              : ''
+                        }`}
+                      >
+                        {cascade?.enabled
+                          ? t('settings.cascadeOn')
+                          : cascade?.configured
+                            ? t('settings.cascadeOff')
+                            : t('settings.cascadeNotConfigured')}
+                      </span>
+                    </span>
+                    <span className={styles.subSubtitle}>{t('settings.cascadeSubtitle')}</span>
+                  </span>
+                </div>
+
+                {cascade?.configured ? (
+                  <>
+                    <dl className={styles.subGrid}>
+                      <div className={styles.subRow}>
+                        <dt className={styles.subLabel}>{t('settings.cascadeAddress')}</dt>
+                        <dd className={`${styles.subValue} ${styles.subValueBox}`}>
+                          {cascade?.address || '—'}
+                        </dd>
+                      </div>
+                      <div className={styles.subRow}>
+                        <dt className={styles.subLabel}>{t('settings.cascadeTransport')}</dt>
+                        <dd className={`${styles.subValue} ${styles.subValueBox}`}>
+                          {cascade?.transport || 'tcp'}
+                        </dd>
+                      </div>
+                      <div className={styles.subRow}>
+                        <dt className={styles.subLabel}>{t('settings.cascadeSni')}</dt>
+                        <dd className={`${styles.subValue} ${styles.subValueBox}`}>
+                          {cascade?.sni || '—'}
+                        </dd>
+                      </div>
+                    </dl>
+                    <p className={styles.subNotice}>
+                      {cascade?.enabled
+                        ? t('settings.cascadeEnabledHint')
+                        : t('settings.cascadeConfiguredHint')}
+                    </p>
+                  </>
+                ) : (
+                  <p className={styles.subNotice}>{t('settings.cascadeNotConfiguredNote')}</p>
+                )}
+
+                {cascadeError && <p className={styles.error}>{cascadeError}</p>}
+
+                <div className={styles.subActions}>
+                  <Button
+                    size="sm"
+                    variant={cascade?.enabled ? 'secondary' : 'primary'}
+                    isDisabled={cascadeBusy || cascade?.configured !== true}
+                    onPress={() => void toggleCascade(cascade?.enabled !== true)}
+                  >
+                    {cascadeBusy
+                      ? t('settings.cascadeBusy')
+                      : cascade?.enabled
+                        ? t('settings.cascadeDisable')
+                        : t('settings.cascadeEnable')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    isDisabled={cascadeBusy}
+                    onPress={() => void refreshCascade()}
+                  >
+                    <RefreshCw size={14} />
+                    {t('settings.cascadeRefresh')}
+                  </Button>
+                </div>
+                <p className={styles.fpNote}>{t('settings.cascadeCliHint')}</p>
               </section>
 
             <section className={styles.subCard}>

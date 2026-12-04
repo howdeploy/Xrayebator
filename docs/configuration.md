@@ -124,7 +124,7 @@ is a client-side profile/route setting; changing it does not restart Xray or alt
 | `sudo xrayebator kernel-guard [--status\|--enable\|--disable] [--quiet]` | Hardening against CVE-2026-98432 (a use-after-free in IPv4 option processing, CVSS 9.8, affecting every IPv4 TCP listener). `--enable` disables MPTCP in the kernel (`net.mptcp.enabled = 0` in `/etc/sysctl.d/99-xrayebator-netguard.conf`) and drops inbound IPv4 TCP packets that carry IP options using Ubuntu Security Team's rule in a dedicated nftables table plus its own boot unit — deliberately not `nftables.service`, whose default `flush ruleset` would wipe the UFW ruleset at boot. MPTCP is also disabled automatically by migration `netguard_mptcp_2026`; the nft drop stays opt-in because it changes which packets the server accepts. `--status` reports the running kernel, `newer_kernel_installed`, `reboot_required`, `mptcp_enabled`, `ipv4_options_drop`, the Xray-core version and whether it is at or above `26.10.31` (`xray_mptcp_safe`). It is a mitigation, not a kernel update. Also available as menu item 16 |
 | `sudo xrayebator ssh-protect [--status\|--enable\|--disable] [--unban IP\|--prune-ignore] [--quiet]` | SSH brute-force protection: installs `fail2ban` with a journald-backed `sshd` jail (4 failures in 10 minutes → 30-minute ban, repeat offenders escalate up to a day) plus a `sshd_config.d` drop-in with `MaxAuthTries 3` / `LoginGraceTime 30`. **Password login stays enabled** — the desktop GUI manages the server with it, and key-only access remains a separate operator decision. Idempotent: the drop-in is validated with `sshd -t` before `ssh` is reloaded (not restarted), so open GUI sessions survive. Enabled automatically by `install.sh` and `quickstart` (the deploy JSON reports `ssh_protect`); `--quiet` suppresses the JSON for scripts. Also available as menu item 15 and as the **Security and TLS** tab in the GUI. Live measurement on a public VPS: 9 953 failed logins in 24 h from 115 addresses before, ≈72/h after. The address the command was run from is exempted from bans for 24 hours (`ignoreip` plus an epoch stamp; `--prune-ignore`, driven by `xrayebator-ssh-ignoreip.timer`, removes it on expiry) |
 | `sudo xrayebator profiles` | Print all server profiles as a JSON array for the desktop GUI Server Settings page; expiry includes both epoch seconds (`expire`) for enforcement and the server-local calendar date (`expire_date`) for display, so clients in another timezone still see the selected date |
-| `sudo xrayebator profile-create --name NAME [--transport tcp\|tcp-utls\|tcp-xudp\|tcp-mux\|grpc\|xhttp] [--port P] [--count N] [--expire DATE]` | Create one or more profiles non-interactively; `--expire` accepts `YYYY-MM-DD[ HH:MM]`, epoch seconds or 13-digit milliseconds. A date without time is inclusive through `23:59:59` in the server's local timezone; an explicit time uses that server-local time. Past expiries are rejected; existing names are never overwritten — they are reported in `errors` (the GUI also pre-checks a name collision before creating, since deletion is per-profile and unique names keep it precise); prints `{"ok":true,"names":[...],"errors":[...]}` |
+| `sudo xrayebator profile-create --name NAME [--transport tcp\|tcp-utls\|tcp-xudp\|tcp-mux\|grpc\|xhttp] [--port P] [--count N] [--expire DATE] [--without-pq]` | Create one or more profiles non-interactively; XHTTP uses PQ by default. `--without-pq` is valid only for XHTTP and creates a legacy `encryption=none` profile on a free port or a compatible existing inbound. `--expire` accepts `YYYY-MM-DD[ HH:MM]`, epoch seconds or 13-digit milliseconds. A date without time is inclusive through `23:59:59` in the server's local timezone; an explicit time uses that server-local time. Past expiries are rejected; existing names are never overwritten — they are reported in `errors` (the GUI also pre-checks a name collision before creating, since deletion is per-profile and unique names keep it precise); prints `{"ok":true,"names":[...],"errors":[...]}` |
 | `sudo xrayebator profile-delete --name NAME` | Delete a profile non-interactively; the deleted profile's backend grants are revoked immediately (the AWG peer is dropped from `awg0.conf`, the Hysteria password from `server.yaml` — no orphaned credentials) and the name is free for reuse; prints `{"ok":true,"name":"..."}` |
 | `sudo xrayebator profile-revoke --name NAME [--full]` | Reissue the subscription link: new `sub_token`; with `--full` also a new uuid in every inbound of the profile (already-downloaded configs are cut off); prints JSON |
 | `sudo xrayebator profile-expire --name NAME --expire DATE\|epoch\|none` | Set, extend or remove a profile expiry; a date without time is inclusive through `23:59:59` in the server's local timezone, while an explicit time is used as given in that timezone; applied immediately (a passed expiry removes the client, an extension restores it); prints JSON |
@@ -141,6 +141,12 @@ is a client-side profile/route setting; changing it does not restart Xray or alt
 | `sudo xrayebator bypass remove --domain D` | Remove a domain from bypass rules |
 | `sudo xrayebator bypass reset` | Clear all custom bypass rules |
 | `sudo xrayebator bypass bundle [--group a,b,c]` | Apply the default bypass groups; without `--group`, apply all groups |
+| `sudo xrayebator warp-setup [--force]` | Register a Cloudflare WARP device and store its keys `0600` in `/usr/local/etc/xrayebator/warp/`; installs `wgcf` on demand. Idempotent (`already: true`); `--force` registers a new device. Prints JSON |
+| `sudo xrayebator warp-mode all\|games-direct\|off` | Point the catch-all at WARP (`all`), keep `geosite:category-games` on the direct path and send the rest through WARP (`games-direct`), or return the catch-all to `direct` (`off`). Backs up the config, validates it and restarts Xray; prints JSON |
+| `sudo xrayebator warp-status` | Print WARP state as JSON: `configured`, `mode`, `applied` |
+| `sudo xrayebator cascade status` | Print cascade state as JSON: `configured`, `enabled`, `address`, `port`, `transport`, `sni` |
+| `sudo xrayebator cascade upstream --uri VLESS\|--file JSON` | Store the foreign egress node (`0600`); validates before replacing, and re-applies when the cascade is already running |
+| `sudo xrayebator cascade on\|off` | Move the catch-all to `cascade-upstream` or back to `direct`; `off` also removes both cascade outbounds and their rules |
 | `sudo xrayebator backend-status` | Print the multi-protocol backend registry status as JSON (`{"ok":true,"backends":{…}}`) |
 | `sudo xrayebator backend-start --type hysteria2\|awg` | Start an installed backend whose unit is not active (after a reboot or a manual stop): loads the kernel module for AWG, starts the unit, verifies the interface; prints JSON (`already: true` when it was running). The GUI button **Start** calls exactly this |
 | `sudo xrayebator hysteria2-install [--port P] [--grant-all]` | Install the Hysteria 2 UDP backend: binary from `HyNetworks/hysteria` releases (SHA-256 verified), dedicated `hysteria` service user, own systemd unit with `CAP_NET_BIND_SERVICE`, QUIC sysctl buffers, adaptive TLS (subscription Let's Encrypt cert with a renewal deploy-hook, otherwise self-signed); default UDP port 443; prints JSON (`already: true` when installed) |
@@ -372,19 +378,42 @@ Per the upstream protocol split, AmneziaWG parameters divide into two groups:
 | 3.0: `HeaderProtectionKey` | 3.0: `ContentPaddingAddition`, `Rekey*`, `Reject*`, `Keepalive*`, `MaxHandshakeAttempts` (integer or `"a-b"` range) |
 | 3.1: `RandomTrailers` | 3.1: `DisableCookies` |
 
-Xrayebator implements the AWG 3.1 feature set: junk parameters plus `S1`–`S4` (≥ 12), a randomly
-generated `HeaderProtectionKey` shared between the server and every client `.conf`, and
-`RandomTrailers = on`. `DisableCookies` is available but off by default (it trades away the
-built-in anti-amplification defence). New installs get 3.1 immediately; for installs made before
-the 3.1 stage, menu item 12 → «Режим AWG 3.1» or `awg-31 --on|--off` generates the missing keys,
-switches the config format and regenerates the interface. The migration caveat is unchanged, and
-it is exactly what matters against Russian DPI/ТСПУ analysis: plain WireGuard handshakes have
-fixed packet lengths and plaintext header type bytes, so passive classification works without
-inspecting payloads — AWG 3.0 encrypts the header, 3.1 removes the fixed-length signature. The
-3.1 keys live in the must-match group, so after a switch **every previously issued client `.conf`
-must be re-downloaded**, and clients need AmneziaVPN ≥ 5.0.1.5 — older apps refuse to import the
-config at all. Verify by `awg show`: no `latest handshake` means the must-match group disagrees; a
-handshake without traffic points to `awg-quick`/routing/firewall instead.
+Xrayebator implements the AWG 3.1 feature set. Beyond junk parameters and `S1`-`S4` (>= 12) it
+emits the whole transport-protection group, because header encryption alone keeps two recognisable
+signals: repeated packet sizes and constant timers.
+
+| Emitted key | What it removes |
+|---|---|
+| `HeaderProtectionKey` | plaintext header type bytes (shared by server and every client `.conf`) |
+| `RandomTrailers = on` | the fixed `handshake init` / `handshake response` lengths |
+| `ContentPaddingAddition` | repeated transport payload sizes; kept in the recommended 2..10 band |
+| `RekeyAfterTime`, `RekeyTimeout`, `RejectAfterTime`, `KeepaliveTimeout`, `MaxHandshakeAttempts` | constant session timings, which is what behavioural analysis scores |
+
+`DisableCookies` is available but off by default (it trades away the built-in anti-amplification
+defence). New installs get 3.1 immediately; for installs made before the 3.1 stage, menu item 12 ->
+«Режим AWG 3.1» or `awg-31 --on|--off` fills in **every missing key**, including the transport group
+— an installation that only received the early 3.1 subset is upgraded too, and existing values are
+never overwritten. The interface is regenerated afterwards.
+
+`Jc`, `Jmin` and `Jmax` are **client-side** and deliberately differ per profile: junk packets are
+sent before the handshake and the receiver never parses them, so nothing breaks, while an identical
+junk train across every client is itself a signature. They are derived deterministically from the
+profile name and its public key, so they stay stable across calls without extra state.
+
+The migration caveat is unchanged, and it is exactly what matters against Russian DPI/ТСПУ analysis:
+plain WireGuard handshakes have fixed packet lengths and plaintext header type bytes, so passive
+classification works without inspecting payloads — AWG 3.0 encrypts the header, 3.1 removes the
+fixed-length and fixed-timing signature. The 3.1 keys live in the must-match group, so after a switch
+**every previously issued client `.conf` must be re-downloaded**, and clients need
+AmneziaVPN >= 5.0.1.5 — older apps refuse to import the config at all. Verify by `awg show`: the
+interface prints `content padding addition`, `rekey after time` and friends when the kernel accepted
+them; no `latest handshake` means the must-match group disagrees, and a handshake without traffic
+points to `awg-quick`/routing/firewall instead.
+
+> A deployed server keeps running the manager binary that `install.sh` placed there. If that binary
+> predates the transport group, the interface comes up with `random trailers: off` and no padding
+> even though the version string says 3.1. Re-run `awg-31 --on` after updating the manager and
+> confirm with `awg show`.
 
 ### HAPP client routing profile
 
@@ -676,6 +705,8 @@ button in Server settings.
 
 ## Cascade and upstream nodes
 
+The scope of `--without-pq` depends on the command. `quickstart --without-pq` skips the additional PQ route in the managed multi-route profile. `profile-create --transport xhttp --without-pq` creates the base XHTTP profile with `encryption=none` instead of PQ.
+
 The cascade is a server-side outbound and routing mode, not a new client profile. The client keeps
 connecting to the current VPS:
 
@@ -683,18 +714,112 @@ connecting to the current VPS:
 client → current VPS → foreign VLESS Reality upstream → internet
 ```
 
-Menu item `8` stores the parameters in `/usr/local/etc/xray/upstreams/cascade.json`, adds the
-`cascade-upstream` outbound and switches only the `network=tcp,udp` catch-all rule.
+Destinations see the **foreign** node, never the ingress address. That is the whole point: the address
+clients connect to does not appear on the far side, so it survives the reporting that burns a plain
+VPN. What the cascade does **not** do is make the ingress unblockable — if the ingress itself is
+burned the links have to change. It separates the expensive thing (the ingress and its issued links)
+from the cheap thing (the egress, which is replaced on its own).
+
+WARP and the cascade solve the same problem and are **mutually exclusive**: both rewrite the
+`network=tcp,udp` catch-all, so enabling one replaces the other. Pick one per server.
+
+### CLI
+
+```bash
+sudo xrayebator cascade status                                 # JSON: configured / enabled / upstream
+sudo xrayebator cascade upstream --uri 'vless://…'             # set the foreign egress
+sudo xrayebator cascade upstream --file /root/upstream.json    # or from a validated JSON file
+sudo xrayebator cascade on                                     # catch-all → cascade-upstream
+sudo xrayebator cascade off                                    # catch-all → direct
+```
+
+Parameters are stored in `/usr/local/etc/xray/upstreams/cascade.json` (`0600`). A failed
+`cascade upstream` leaves the previous node untouched: the candidate is validated before it replaces
+the file, and when the cascade is already running the new upstream is applied under a transaction
+backup with rollback. `cascade off` returns the catch-all to `direct` and removes both cascade
+outbounds and their rules.
 
 Two upstream types are supported: VLESS Reality over TCP, including Vision and XUDP, and XHTTP. The
-menu accepts a ready `vless://` link and carries transport-specific parameters automatically;
-manual entry needs `address`, `port`, `uuid`, `publicKey`, `shortId`, SNI and fingerprint. When the
-cascade is already active, switching the upstream rebuilds the outbound and routing and restarts
-Xray — no separate disable and enable is needed.
+menu accepts a ready `vless://` link and carries transport-specific parameters automatically; manual
+entry needs `address`, `port`, `uuid`, `publicKey`, `shortId`, SNI and fingerprint. When the cascade
+is already active, switching the upstream rebuilds the outbound and routing and restarts Xray — no
+separate disable and enable is needed.
 
-Disabling the cascade removes the `cascade-upstream` outbound and returns the catch-all to `direct`.
-Item `10` configures the other side: it turns the current VPS into the foreign node that a cascade
-from another server connects to.
+### Desktop
+
+The **Security and TLS** panel carries a cascade card next to the WARP card: state, upstream address,
+transport and SNI, plus enable/disable and refresh. Both cards re-read each other after a change,
+because the two modes cannot be on at once. Registering the upstream itself stays in the terminal —
+it is a one-off step with a VLESS link, and the card shows the exact command.
+
+Menu item `10` configures the other side: it turns the current VPS into the foreign node that a
+cascade from another server connects to.
+
+For a separate Russian ingress that routes selected destinations locally and sends other traffic
+through a restricted foreign node, see [Private cascade deployment](private-cascade.md).
+
+## WARP as the egress address
+
+A cascade needs a second server. The cheaper way to stop the entry address from being exposed is to
+send user traffic out through Cloudflare WARP: the destination sees a Cloudflare address, the address
+clients connect to never appears on the far side, and nothing extra has to be rented. This is the
+egress half of the "ingress and egress must differ" rule; a second IP from the same hosting provider
+is usually a weaker choice, because it normally arrives in the same subnet and is burned together
+with the first one.
+
+```bash
+sudo xrayebator warp-setup              # register a WARP device, store keys 0600
+sudo xrayebator warp-mode games-direct  # games direct, everything else via WARP
+sudo xrayebator warp-status             # JSON: configured / mode / applied
+```
+
+`warp-setup` is idempotent (`{"ok":true,"already":true}`); `--force` registers a new device. State
+lives in `/usr/local/etc/xrayebator/warp/`: `warp.json` is `0600` root (private key, peer public key,
+assigned addresses, `reserved`) and `mode` holds the active mode. `wgcf` is installed on demand.
+
+Three modes (`warp-mode`):
+
+| Mode | Behaviour | Use when |
+|---|---|---|
+| `all` | Catch-all goes to the WARP outbound | maximum separation of ingress and egress; accepts the latency cost |
+| `games-direct` | `geosite:category-games` goes out directly, everything else through WARP | gaming, where added latency is felt and WARP jitter is unacceptable |
+| `off` | Catch-all returns to `direct` | revert, or when no egress separation is wanted |
+
+`games-direct` exists because of a measured trade-off. On a test host WARP added roughly 30-40 ms of
+end-to-end latency against non-Cloudflare targets; throughput stayed between 60% and 100% of the
+direct path depending on the far side and the hour. More importantly, WARP proved intermittently
+unreachable: a run of consecutive requests can fail for tens of seconds and then recover on its own.
+For an interactive game that is worse than the extra latency, so game traffic is deliberately kept
+off WARP while browsing and applications still exit through Cloudflare.
+
+Two traps when measuring WARP from the server, both of which read as "WARP is broken" when it is
+not. First, `reserved` aside, WARP hands the client a dual-stack address: `api.ipify.org` is IPv4-only,
+while `ifconfig.me` and `icanhazip.com` may answer over the tunnel's IPv6 (`2a09:bac5:...`). On a host
+whose own IPv6 does not route, an IPv4-only probe can time out while WARP itself is perfectly healthy,
+so probe both families (`https://api.ipify.org`, `https://ifconfig.me/ip`) before concluding anything.
+Second, `www.google.com` answers `302` without cookies -- treat any non-`000` code as reachable and do
+not read `302` as a failure. Verified on a live host: six consecutive `google.com` probes through WARP
+returned `200` while `api.ipify.org` returned empty in the same loop, and the Cloudflare trace endpoint
+reported `warp=on` with a `2a09:bac5:...` address.
+
+Two operational notes. First, `reserved` (three bytes taken from the registration `client_id`) is
+mandatory — WARP does not answer without it; if the Cloudflare API does not return `client_id`, the
+manager falls back to `[0,0,0]`, which works but can be less stable. Second, WARP is somebody else's
+infrastructure: Cloudflare sees that traffic, the service is free but rate limited, and registration
+can be refused from an address that has already been used heavily. Treat it as the pragmatic
+alternative to a second node, not as a permanent gateway.
+
+Check the result from the server itself, not only from the config. `channel-test` drives a real
+client through the profile's route, so the exit address it observes is the one a user would get:
+
+```bash
+curl -s https://api.ipify.org                       # the server's own exit address
+sudo xrayebator channel-test --name NAME --url https://api.ipify.org
+```
+
+If `warp-mode` is applied, the server's own exit and the routed exit must differ. A routed exit that
+still equals the server address means the catch-all was not updated — check `warp-status` for
+`applied`.
 
 ## Custom domain and self-steal stub
 
@@ -709,9 +834,50 @@ menu installs `nginx` and `certbot`, writes the config to
 
 Available templates: `Simple web template`, `SNI template`, `Nothing SNI template`.
 
+The rendered page is not identical between servers. A fixed stub is itself a signature: active probing
+only has to compare the answer against a known text, and the same page on different hosts points at a
+shared generator. Each render therefore picks a heading and a caption from a set of neutral service
+phrases, sets a random document language (`en`, `de`, or no attribute at all), and writes a random
+fingerprint into `<meta name="generator">`. Two hosts running the same template should not produce
+matching pages. The texts stay deliberately ordinary -- these are plain service pages.
+
 If there is no inbound on `443`, Xrayebator creates a service fallback-only Reality inbound
 `inbound-443` with no clients — otherwise an external TLS probe to `https://domain/` never reaches
 the stub.
+
+## XHTTP tuning
+
+XHTTP inbounds carry an `extra` block, and it matters: without padding, post limits and XMUX a
+Reality-tunneled XHTTP stream is easy to classify. The block written by the manager and by the XMUX
+migration is:
+
+```json
+{
+  "xPaddingBytes": "100-1000",
+  "noSSEHeader": true,
+  "scMaxEachPostBytes": "1000000-2000000",
+  "scMinPostsIntervalMs": "10-50",
+  "scMaxBufferedPosts": 20,
+  "scStreamUpServerSecs": "90-180",
+  "xmux": {
+    "maxConcurrency": "16-32",
+    "hMaxRequestTimes": "600-900",
+    "hMaxReusableSecs": "1800-3000",
+    "hKeepAlivePeriod": 0
+  }
+}
+```
+
+`scMaxBufferedPosts` and `scStreamUpServerSecs` are set explicitly because the core defaults are
+themselves a recognisable timing profile -- a short stream-up window stands out. `xmux` here is
+throughput-oriented; a bridge node that multiplexes many clients may prefer a lower `maxConcurrency`
+at the cost of per-client throughput.
+
+Note on `cMaxLifetimeMs`: older builds of this manager wrote it into `xmux`, but the field does not
+exist in the Xray core -- `json:"cMaxLifetimeMs"` appears zero times in the 26.11.9 binary, while the
+other XMUX keys appear three times each. Unknown keys inside `extra` are silently ignored because the
+block is parsed as a raw message, so the config stayed valid and the option simply had no effect. It
+was replaced with `hMaxRequestTimes` and `hMaxReusableSecs`, which the core does understand.
 
 ## Domain and DNS
 
