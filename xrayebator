@@ -8193,14 +8193,34 @@ _selfsteal_write_template() {
   mkdir -p "$root_dir"
   chmod 755 "$root_dir"
 
+  # Фиксированная заглушка — сама по себе сигнатура: активное зондирование
+  # сравнивает ответ с шаблоном, и одинаковый текст на разных серверах
+  # выдаёт общий генератор. Поэтому для каждого шаблона берём случайные
+  # заголовок и подпись из набора, а также случайный язык документа.
+  # Наборы намеренно нейтральные: это обычные служебные страницы.
+  local stamp lang title_text body_text
+  stamp=$(printf '%s' "${domain}${RANDOM}${RANDOM}" | sha256sum | cut -c1-8)
+  case $((RANDOM % 3)) in
+    0) lang="en" ;;
+    1) lang="de" ;;
+    *) lang="" ;;
+  esac
+
   case "$template" in
     simple)
+      case $((RANDOM % 4)) in
+        0) title_text="Service endpoint"; body_text="Service is available. Request accepted." ;;
+        1) title_text="Status"; body_text="This endpoint is operational." ;;
+        2) title_text="Document root"; body_text="Nothing to serve here yet." ;;
+        *) title_text="Maintenance"; body_text="Scheduled window. Please retry later." ;;
+      esac
       cat > "$root_dir/index.html" <<EOF
 <!doctype html>
-<html lang="ru">
+<html${lang:+ lang="$lang"}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="generator" content="${stamp}">
   <title>${domain}</title>
   <style>
     :root { color-scheme: light; --ink:#17211f; --muted:#66736f; --line:#d7dfdc; --paper:#f7faf8; --accent:#2f7d5b; }
@@ -8214,9 +8234,9 @@ _selfsteal_write_template() {
 </head>
 <body>
   <main>
-    <div class="mark">service endpoint</div>
+    <div class="mark">${title_text}</div>
     <h1>${domain}</h1>
-    <p>Service is available. Request accepted.</p>
+    <p>${body_text}</p>
   </main>
 </body>
 </html>
@@ -8225,10 +8245,11 @@ EOF
     sni)
       cat > "$root_dir/index.html" <<EOF
 <!doctype html>
-<html lang="ru">
+<html${lang:+ lang="$lang"}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="generator" content="${stamp}">
   <title>${domain}</title>
   <style>
     :root { --bg:#101413; --panel:#dbe7df; --ink:#101413; --dim:#5b6862; --hot:#d7ff71; }
@@ -8256,7 +8277,7 @@ EOF
     nothing)
       cat > "$root_dir/index.html" <<EOF
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${domain}</title></head><body>ok</body></html>
+<html${lang:+ lang="$lang"}><head><meta charset="utf-8"><meta name="generator" content="${stamp}"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${domain}</title></head><body>ok</body></html>
 EOF
       ;;
     *)
