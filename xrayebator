@@ -6171,9 +6171,16 @@ migrate_xhttp_extra_restore() {
       if safe_jq_write --argjson port "$port" '
         (.inbounds[] | select(.port == $port) | .streamSettings.xhttpSettings.extra) = {
           "xPaddingBytes": "100-1000",
+          # cMaxLifetimeMs в ядре Xray нет: строки json:"cMaxLifetimeMs" в
+          # бинаре 26.11.9 не встречается (контроль: известные ключи дают 3
+          # вхождения, несуществующие — 0). Поле не ломало конфиг только
+          # потому, что extra парсится как RawMessage и неизвестные ключи
+          # игнорируются, но реального влияния на соединения у него нет.
+          # Вместо него hMaxReusableSecs/hMaxRequestTimes — они в ядре есть.
           "xmux": {
             "maxConcurrency": "16-32",
-            "cMaxLifetimeMs": "10000-30000"
+            "hMaxRequestTimes": "600-900",
+            "hMaxReusableSecs": "1800-3000"
           },
           "noSSEHeader": true,
           "scMaxEachPostBytes": "1000000-2000000",
@@ -6411,6 +6418,12 @@ migrate_xmux_explicit_2026() {
             "hMaxReusableSecs": "1800-3000",
             "hKeepAlivePeriod": 0
           }
+        # Буферизация и период stream-up: без явных значений ядро берёт свои
+        # дефолты, а короткий stream-up — это узнаваемый временной профиль.
+        # Ключи проверены в бинаре 26.11.9 (json:"scMaxBufferedPosts",
+        # json:"scStreamUpServerSecs") — оба присутствуют.
+        | .scMaxBufferedPosts = 20
+        | .scStreamUpServerSecs = "90-180"
       )
     ' "$CONFIG_FILE"; then
       ((migrated++))
