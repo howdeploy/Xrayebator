@@ -704,8 +704,44 @@ Self-steal 会在 `127.0.0.1:9444` 部署带有效证书的 nginx，Reality 入�
 
 可用模板：`Simple web template`、`SNI template`、`Nothing SNI template`。
 
+页面在不同服务器之间并不相同。固定挡板本身就是一种特征：主动探测只需把应答与已知文本比对，
+而不同主机上的相同页面会指向同一个生成器。因此每次渲染都会从一组中性的服务用语中选取标题与副标题，
+文档语言随机（`en`、`de` 或省略属性），并在 `<meta name="generator">` 中写入随机指纹。两台使用相同
+模板的主机不应产生相同的页面。文本刻意保持普通——它们只是普通的服务页面。
+
 如果 `443` 上没有入站，Xrayebator 会创建一个只用于回落、没有客户端的 Reality 入站
 `inbound-443` —— 否则外部对 `https://domain/` 的 TLS 探测无法经 Xray 回落到挡板。
+
+## XHTTP 调优
+
+XHTTP 入站带有 `extra` 块，而且它很重要：缺少 padding、请求限制与 XMUX 时，Reality 之上的 XHTTP
+流很容易被分类。管理器与 XMUX 迁移写入的块如下：
+
+```json
+{
+  "xPaddingBytes": "100-1000",
+  "noSSEHeader": true,
+  "scMaxEachPostBytes": "1000000-2000000",
+  "scMinPostsIntervalMs": "10-50",
+  "scMaxBufferedPosts": 20,
+  "scStreamUpServerSecs": "90-180",
+  "xmux": {
+    "maxConcurrency": "16-32",
+    "hMaxRequestTimes": "600-900",
+    "hMaxReusableSecs": "1800-3000",
+    "hKeepAlivePeriod": 0
+  }
+}
+```
+
+显式设置 `scMaxBufferedPosts` 与 `scStreamUpServerSecs` 是因为内核默认值本身就构成可识别的时间特征——
+较短的 stream-up 窗口很显眼。这里的 `xmux` 面向吞吐量；承载大量客户端的桥接节点可能更愿意降低
+`maxConcurrency`，代价是单客户端速度。
+
+关于 `cMaxLifetimeMs`：早先版本的管理器把它写入 `xmux`，但 Xray 内核中并没有这个字段——
+`json:"cMaxLifetimeMs"` 在 26.11.9 的二进制中出现零次，而其他 XMUX 键各出现三次。由于 `extra` 按原始
+消息解析，未知键会被静默忽略，所以配置一直有效，而该选项实际上没有作用。现已替换为内核确实理解的
+`hMaxRequestTimes` 与 `hMaxReusableSecs`。
 
 ## 域名与 DNS
 

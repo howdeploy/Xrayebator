@@ -792,15 +792,16 @@ unreachable: a run of consecutive requests can fail for tens of seconds and then
 For an interactive game that is worse than the extra latency, so game traffic is deliberately kept
 off WARP while browsing and applications still exit through Cloudflare.
 
-Two traps when measuring WARP from the server, both of which read as "WARP is broken" when it is not.
-First, eserved aside, WARP hands the client a dual-stack address: pi.ipify.org is IPv4-only, while
-ifconfig.me and icanhazip.com may answer over the tunnel's IPv6 (2a09:bac5:…). On a host whose own
-IPv6 does not route, an IPv4-only probe can time out while WARP itself is perfectly healthy, so probe
-both families (https://api.ipify.org, https://ifconfig.me/ip) before concluding anything. Second,
-www.google.com answers 302 without cookies — treat any non- 00 code as reachable and do not read
-302 as a failure. Verified on a live host: six consecutive google.com probes through WARP returned
-200 while pi.ipify.org returned empty in the same loop, and the Cloudflare trace endpoint reported
-warp=on with a 2a09:bac5:… address.
+Two traps when measuring WARP from the server, both of which read as "WARP is broken" when it is
+not. First, `reserved` aside, WARP hands the client a dual-stack address: `api.ipify.org` is IPv4-only,
+while `ifconfig.me` and `icanhazip.com` may answer over the tunnel's IPv6 (`2a09:bac5:...`). On a host
+whose own IPv6 does not route, an IPv4-only probe can time out while WARP itself is perfectly healthy,
+so probe both families (`https://api.ipify.org`, `https://ifconfig.me/ip`) before concluding anything.
+Second, `www.google.com` answers `302` without cookies -- treat any non-`000` code as reachable and do
+not read `302` as a failure. Verified on a live host: six consecutive `google.com` probes through WARP
+returned `200` while `api.ipify.org` returned empty in the same loop, and the Cloudflare trace endpoint
+reported `warp=on` with a `2a09:bac5:...` address.
+
 Two operational notes. First, `reserved` (three bytes taken from the registration `client_id`) is
 mandatory — WARP does not answer without it; if the Cloudflare API does not return `client_id`, the
 manager falls back to `[0,0,0]`, which works but can be less stable. Second, WARP is somebody else's
@@ -833,9 +834,50 @@ menu installs `nginx` and `certbot`, writes the config to
 
 Available templates: `Simple web template`, `SNI template`, `Nothing SNI template`.
 
+The rendered page is not identical between servers. A fixed stub is itself a signature: active probing
+only has to compare the answer against a known text, and the same page on different hosts points at a
+shared generator. Each render therefore picks a heading and a caption from a set of neutral service
+phrases, sets a random document language (`en`, `de`, or no attribute at all), and writes a random
+fingerprint into `<meta name="generator">`. Two hosts running the same template should not produce
+matching pages. The texts stay deliberately ordinary -- these are plain service pages.
+
 If there is no inbound on `443`, Xrayebator creates a service fallback-only Reality inbound
 `inbound-443` with no clients — otherwise an external TLS probe to `https://domain/` never reaches
 the stub.
+
+## XHTTP tuning
+
+XHTTP inbounds carry an `extra` block, and it matters: without padding, post limits and XMUX a
+Reality-tunneled XHTTP stream is easy to classify. The block written by the manager and by the XMUX
+migration is:
+
+```json
+{
+  "xPaddingBytes": "100-1000",
+  "noSSEHeader": true,
+  "scMaxEachPostBytes": "1000000-2000000",
+  "scMinPostsIntervalMs": "10-50",
+  "scMaxBufferedPosts": 20,
+  "scStreamUpServerSecs": "90-180",
+  "xmux": {
+    "maxConcurrency": "16-32",
+    "hMaxRequestTimes": "600-900",
+    "hMaxReusableSecs": "1800-3000",
+    "hKeepAlivePeriod": 0
+  }
+}
+```
+
+`scMaxBufferedPosts` and `scStreamUpServerSecs` are set explicitly because the core defaults are
+themselves a recognisable timing profile -- a short stream-up window stands out. `xmux` here is
+throughput-oriented; a bridge node that multiplexes many clients may prefer a lower `maxConcurrency`
+at the cost of per-client throughput.
+
+Note on `cMaxLifetimeMs`: older builds of this manager wrote it into `xmux`, but the field does not
+exist in the Xray core -- `json:"cMaxLifetimeMs"` appears zero times in the 26.11.9 binary, while the
+other XMUX keys appear three times each. Unknown keys inside `extra` are silently ignored because the
+block is parsed as a raw message, so the config stayed valid and the option simply had no effect. It
+was replaced with `hMaxRequestTimes` and `hMaxReusableSecs`, which the core does understand.
 
 ## Domain and DNS
 
