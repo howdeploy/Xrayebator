@@ -2,6 +2,134 @@
 
 User-facing Xrayebator changes. The server manager and Electron application are published from the canonical `howdeploy/Xrayebator` repository.
 
+## [0.7.5-beta.3] - 2026-12-04
+
+Third beta of the 0.7.5 line. The transport work from beta.2 held up in the field: four people ran it
+for a week and none of their servers were blocked. This release adds the XHTTP hardening and the
+masking-page variation that came out of reviewing another implementation, and records what the field
+week covered.
+
+**Still a beta.** It behaves like a stable build on the setups we tested, but the sample is small and
+the observation window is one week. If you need a proven build, stay on 0.7.3.
+
+### Field week
+
+Four operators ran the previous beta for seven days without a single block:
+
+- region: Moscow and Moscow oblast;
+- clients: desktop only, phones were deliberately not used;
+- servers: the same class as before, deliberately weak - 1 vCPU, 1 GB RAM, 15 GB disk each;
+- transports in use: the full set from quickstart, including the PQ route;
+- egress: Cloudflare WARP. The cascade with a second node was not used in this run - the tested mode
+  is the one that needs no second server.
+
+That is a useful signal but not a guarantee: one week, one region, one client type. Phone clients
+behave differently, and a longer window would say more. Reports from other regions, carriers and
+client apps are the most valuable thing you can send.
+
+### Added
+
+- `scMaxBufferedPosts` and `scStreamUpServerSecs` are now written explicitly into the XHTTP `extra`
+  block. Left at the core defaults they form a recognisable timing profile - a short stream-up window
+  stands out against ordinary HTTP traffic.
+
+### Fixed
+
+- The `xmux` block carried `cMaxLifetimeMs`, which does not exist in the Xray core:
+  `json:"cMaxLifetimeMs"` appears zero times in the 26.11.9 binary while the other XMUX keys appear
+  three times each. Unknown keys inside `extra` are silently ignored because the block is parsed as a
+  raw message, so the config stayed valid and the option simply did nothing. Replaced with
+  `hMaxRequestTimes` and `hMaxReusableSecs`, which the core understands.
+
+### Changed
+
+- The self-steal masking page is no longer identical between servers. A fixed stub is itself a
+  signature: active probing only has to compare the answer against a known text. Each render now picks
+  a heading and a caption from a set of neutral service phrases, sets a random document language, and
+  writes a random fingerprint into `<meta name="generator">`.
+- Documentation gained an `XHTTP tuning` section describing the `extra` block, why the buffering keys
+  are explicit, and the `cMaxLifetimeMs` history.
+
+## [0.7.5-beta.2] - 2026-12-03
+
+Second beta of the 0.7.5 line, and the one we are actively stress-testing on live servers. This cycle
+closes an external contribution and gives the cascade the same surface the WARP egress already had: a
+CLI with a JSON contract, a card in the desktop app, and documentation in all three languages.
+**Still a beta: we are testing how long servers survive, so expect rough edges. If you need a proven
+build, stay on 0.7.3.**
+
+We want the field experience, not just the code review. If a route dies on your host, a provider
+filters something we have not seen, a client refuses to connect, AWG junk parameters behave
+differently on your kernel, or you know a blocking case our transport set does not cover -- open an
+issue or a pull request with the specifics. Real deployment cases from other hosters and carriers are
+the most valuable thing this beta can collect.
+
+### Added
+
+- `cascade status|upstream|on|off` -- the cascade finally has a CLI with the same contract as
+  `warp-mode`: one JSON object on stdout, progress on stderr. `upstream` accepts a `vless://` link or a
+  pre-validated JSON file, validates before replacing the active node, and re-applies under a
+  transactional backup when the cascade is already running. A rejected upstream leaves the previous
+  one untouched.
+- Desktop app: a cascade card next to the WARP card in **Security and TLS** -- state, upstream address,
+  transport and SNI, enable/disable and refresh. Both cards re-read each other after a change, because
+  the two modes rewrite the same catch-all and cannot be on at once.
+- WARP and cascade are now documented as mutually exclusive alternatives rather than two unrelated
+  features, in all three languages.
+
+### Fixed
+
+- `warp-mode` duplicated the `geosite:category-games` rule on every switch: the previous one was never
+  removed, so three toggles left three identical rules in `config.json`. The rule set is now replaced
+  wholesale, and repeated calls are idempotent.
+- `cascade off` returned a config with no default route at all: `on` removes the catch-all, and `off`
+  only rewrote the rules that already existed. It now recreates the catch-all when none is present.
+- Hysteria 2 picked a short-lived IP certificate over the domain one and left the issued `sni` pointing
+  at an address that no longer matched the certificate -- clients failed at the TLS handshake while
+  `systemctl` stayed green. Credited to an external contribution, merged with the author's commit
+  intact.
+- The Hysteria 2 certbot deploy-hook copied any renewal over the domain certificate, including IP
+  lineages and foreign ones. It now checks `RENEWED_LINEAGE` and skips them.
+- Hysteria 2 masquerade was hardcoded to `type: 404`, which made the backend answer with a stub
+  instead of looking like an ordinary HTTP/3 server. It now proxies the operator's domain with
+  `rewriteHost`.
+- `profiles` printed the per-profile Hysteria password in plaintext.
+- `_hysteria2_operator_domains` dropped every REALITY `serverNames` candidate whose line ended in a
+  carriage return, so on a Windows host TLS silently degraded to self-signed and the masquerade to
+  `404`. The jq output is now filtered the same way the marker files already were.
+- WARP could not connect at all on an IPv4-only host: `engage.cloudflareclient.com` resolves to an
+  AAAA record, the handshake went nowhere, and the outbound accepted client connections without ever
+  returning a byte. `warp-setup` now pins an IPv4 literal it can actually route and stores it in the
+  state file.
+
+### Changed
+
+- Documentation gained two measurement traps that read as "WARP is broken" when it is not: WARP hands
+  the client a dual-stack address, so an IPv4-only probe (`api.ipify.org`) can time out while the
+  tunnel is healthy, and `www.google.com` answers `302` without cookies -- any code other than `000`
+  means reachable.
+
+## [0.7.5-beta.1] - 2026-11-13
+
+First beta after the autumn 2026 blocking round. Adds an egress address that differs from the ingress (Cloudflare WARP), the full AmneziaWG 3.1 transport-protection group, per-profile junk parameters and the opt-in private cascade. **Still a beta: if you need a proven build, stay on 0.7.3.**
+
+
+### Added
+
+- Opt-in private cascade configuration generation for a Russian ingress and foreign exit, with ordered TCP/UDP routing, a Python 3 UDP destination helper, fail-closed foreign routes, and deployment, update and removal guides.
+- `profile-create --transport xhttp --without-pq` creates a legacy XHTTP profile with `encryption=none`. XHTTP profile creation uses PQ by default.
+- `warp-setup`, `warp-mode all|games-direct|off` and `warp-status` send user traffic out through Cloudflare WARP so that the address clients connect to is not the address destinations see. `games-direct` keeps `geosite:category-games` on the direct path, because WARP adds roughly 30-40 ms and is intermittently unreachable. WARP state lives `0600` under `/usr/local/etc/xrayebator/warp/`.
+
+### Changed
+
+- AmneziaWG 3.1 now emits the full transport-protection group, not only header encryption: `ContentPaddingAddition` (2..10), randomised `RekeyAfterTime`, `RekeyTimeout`, `RejectAfterTime`, `KeepaliveTimeout` and `MaxHandshakeAttempts`. Repeated packet sizes and constant timers were the remaining signal for behavioural analysis. `awg-31 --on` fills in every missing key on existing installations instead of stopping at the early 3.1 subset, and never overwrites values already present.
+- `Jc`, `Jmin` and `Jmax` are now derived per profile instead of being identical for every client. Those three are client-side and never parsed by the receiver, so nothing breaks, while an identical junk train across all clients is itself a DPI signature.
+
+### Fixed
+
+- `test-ssh-protect.sh` no longer inherits the live session's `SSH_CONNECTION`/`SSH_CLIENT`, which made the fallback branch compare against the real connection address instead of the value under test. The check was silently vacuous on a real host.
+- The WARP private key is passed to `jq` through the environment rather than `--arg`, so it no longer appears in `/proc/<pid>/cmdline`.
+
 ## [0.7.3] - 2026-11-07
 
 Secrets no longer travel in process arguments. `/proc/<pid>/cmdline` is readable by every local

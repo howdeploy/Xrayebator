@@ -17,19 +17,22 @@ MAGENTA='\033[0;35m'
 NC='\033[0m'
 
 # Пути
-CONFIG_FILE="/usr/local/etc/xray/config.json"
+CONFIG_FILE="${CONFIG_FILE:-/usr/local/etc/xray/config.json}"
 # PROFILES_DIR переопределяем для функциональных тестов (P2-fix паттерн);
 # в проде и subhttp (systemd, чистый env) — дефолт.
 PROFILES_DIR="${PROFILES_DIR:-/usr/local/etc/xray/profiles}"
 DATA_DIR="/usr/local/etc/xray/data"
-UPSTREAMS_DIR="/usr/local/etc/xray/upstreams"
+# Override-able: валидация каскада держит изолированный каталог в тестах, иначе
+# набор писал бы в реальный /usr/local (как уже сделано для CONFIG_FILE и
+# BACKENDS_ROOT).
+UPSTREAMS_DIR="${UPSTREAMS_DIR:-/usr/local/etc/xray/upstreams}"
 XRAY_BACKUPS_DIR="/usr/local/etc/xray/backups"
 XRAY_BIN="/usr/local/bin/xray"
 PRIVATE_KEY_FILE="/usr/local/etc/xray/.private_key"
 PUBLIC_KEY_FILE="/usr/local/etc/xray/.public_key"
 VLESS_DECRYPTION_FILE="/usr/local/etc/xray/.vless_decryption"
 VLESS_ENCRYPTION_FILE="/usr/local/etc/xray/.vless_encryption"
-CASCADE_ACTIVE_FILE="/usr/local/etc/xray/.cascade_active"
+CASCADE_ACTIVE_FILE="${CASCADE_ACTIVE_FILE:-/usr/local/etc/xray/.cascade_active}"
 SELFSTEAL_DOMAIN_FILE="/usr/local/etc/xray/.selfsteal_domain"
 SELFSTEAL_TEMPLATE_FILE="/usr/local/etc/xray/.selfsteal_template"
 SELFSTEAL_DEST_FILE="/usr/local/etc/xray/.selfsteal_dest"
@@ -460,19 +463,12 @@ SERVER_COUNTRY_FILE="${SERVER_COUNTRY_FILE:-/usr/local/etc/xray/.server_country}
 # xrayebator на каждый запрос, лишние curl'ы под xray:xray неприемлемы).
 # Args: $1 = IP сервера (опционально; иначе get_server_ip).
 # Возвращает 0 даже при недоступности API — вызывающий никогда не фейлится из-за страны.
-_geo_detect_country() {
+#
+# _geo_lookup_pure: только сетевой запрос, печатает "code|country|city" или пустоту.
+# НИЧЕГО не пишет — нужен там, где запрещена мутация (inspect обязан быть read-only,
+# его охраняет validation/test-quickstart-email-and-inspect.sh).
+_geo_lookup_pure() {
   local ip="${1:-}"
-  local file="$SERVER_COUNTRY_FILE"
-
-  if [[ -s "$file" ]]; then
-    local now mtime
-    now=$(date +%s 2>/dev/null || echo 0)
-    mtime=$(stat -c %Y "$file" 2>/dev/null || echo 0)
-    if [[ "$now" -gt 0 && "$mtime" -gt 0 && $((now - mtime)) -lt 2592000 ]]; then
-      return 0
-    fi
-  fi
-
   [[ -z "$ip" ]] && ip=$(get_server_ip)
   ip="${ip//\[/}"; ip="${ip//\]/}"
   [[ -n "$ip" ]] || return 0
@@ -492,7 +488,27 @@ _geo_detect_country() {
   [[ -n "$code" && "$code" != "null" ]] || code=""
   [[ -n "$city" && "$city" != "null" ]] || city=""
 
-  printf '%s|%s|%s\n' "$code" "$country" "$city" > "$file" 2>/dev/null || true
+  printf '%s|%s|%s\n' "$code" "$country" "$city"
+}
+
+_geo_detect_country() {
+  local ip="${1:-}"
+  local file="$SERVER_COUNTRY_FILE"
+
+  if [[ -s "$file" ]]; then
+    local now mtime
+    now=$(date +%s 2>/dev/null || echo 0)
+    mtime=$(stat -c %Y "$file" 2>/dev/null || echo 0)
+    if [[ "$now" -gt 0 && "$mtime" -gt 0 && $((now - mtime)) -lt 2592000 ]]; then
+      return 0
+    fi
+  fi
+
+  local line
+  line=$(_geo_lookup_pure "$ip") || return 0
+  [[ -n "$line" ]] || return 0
+
+  printf '%s\n' "$line" > "$file" 2>/dev/null || true
   chown xray:xray "$file" 2>/dev/null || true
   return 0
 }
@@ -1179,14 +1195,14 @@ _vless_url_to_record() {
     reason="${reason:+${reason}; }security=${security:-?} не поддержан"
   fi
 
-  jq -n --arg name "$frag" --arg server "$host" --argjson port "$port" \
-    --arg uuid "$userinfo" --arg network "${type:-tcp}" --arg security "$security" \
+  XRAYEBATOR_JQ_SECRET="$userinfo" jq -n --arg name "$frag" --arg server "$host" --argjson port "$port" \
+    --arg network "${type:-tcp}" --arg security "$security" \
     --arg sni "$sni" --arg fp "$fp" --arg pbk "$pbk" --arg sid "$sid" \
     --arg flow "$flow" --arg path "$path" --arg host_hdr "$host_hdr" \
     --arg service "$service" --arg mode "$mode" --arg packet_encoding "$packet_encoding" \
     --arg encryption "$encryption" --arg reason "$reason" \
     --argjson clash "$clash" --argjson singbox "$singbox" --argjson xhttp "$xhttp" \
-    '{protocol: "vless", name: $name, server: $server, port: $port, uuid: $uuid,
+    '{protocol: "vless", name: $name, server: $server, port: $port, uuid: $ENV.XRAYEBATOR_JQ_SECRET,
       network: $network, security: $security, sni: $sni, fp: $fp, pbk: $pbk, sid: $sid,
       flow: $flow, path: $path, host: $host_hdr, service: $service, mode: $mode,
       packet_encoding: $packet_encoding, encryption: $encryption,
@@ -1205,9 +1221,9 @@ _hysteria2_url_to_record() {
   insecure=$(_url_param "$query" insecure)
   [[ "$insecure" == "1" || "$insecure" == "true" ]] && insecure_bool=true
 
-  jq -n --arg name "$frag" --arg server "$host" --argjson port "$port" \
-    --arg auth "$userinfo" --arg sni "$sni" --argjson insecure "$insecure_bool" \
-    '{protocol: "hysteria2", name: $name, server: $server, port: $port, auth: $auth,
+  XRAYEBATOR_JQ_SECRET="$userinfo" jq -n --arg name "$frag" --arg server "$host" --argjson port "$port" \
+    --arg sni "$sni" --argjson insecure "$insecure_bool" \
+    '{protocol: "hysteria2", name: $name, server: $server, port: $port, auth: $ENV.XRAYEBATOR_JQ_SECRET,
       sni: $sni, insecure: $insecure, clash: true, singbox: true, xhttp: false, reason: ""}'
 }
 
@@ -1221,11 +1237,11 @@ _subscription_links_json() {
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
     rec=$(_vless_url_to_record "$line" 2>/dev/null) || continue
-    out=$(jq -c --argjson r "$rec" '. + [$r]' <<<"$out") || return 1
+    out=$(jq -cs '.[0] + [.[1]]' <<<"$out"$'\n'"$rec") || return 1
   done <<< "$urls"
   if [[ -n "$extra_link" ]]; then
     if rec=$(_hysteria2_url_to_record "$extra_link" 2>/dev/null); then
-      out=$(jq -c --argjson r "$rec" '. + [$r]' <<<"$out") || return 1
+      out=$(jq -cs '.[0] + [.[1]]' <<<"$out"$'\n'"$rec") || return 1
     fi
   fi
   printf '%s' "$out"
@@ -1233,7 +1249,7 @@ _subscription_links_json() {
 
 # YAML-строка в двойных кавычках (JSON-строка — валидный YAML): имена маршрутов
 # содержат эмодзи, «·» и двоеточия, поэтому без кавычек YAML поедет.
-_clash_yaml_str() { jq -rn --arg s "$1" '$s|@json'; }
+_clash_yaml_str() { jq -rRs '@json' < <(printf '%s' "$1"); }
 
 # Clash/mihomo YAML.
 # Args: profile_file, [hysteria2 uri], [include_xhttp true|false], [title]
@@ -1394,9 +1410,9 @@ _subscription_render_singbox_pure() {
   links=$(_subscription_links_json "$profile_file" "$hysteria2_uri") || return 1
   proxies=$(jq -c '[.[] | select(.singbox == true)]' <<<"$links") || return 1
 
-  jq -n --argjson proxies "$proxies" --arg title "$title" '
-    ($proxies | map(.name)) as $tags |
-    ($proxies | map(
+  jq --arg title "$title" '
+    map(.name) as $tags |
+    (map(
       if .protocol == "vless" then
         {type: "vless", tag: .name, server: .server, server_port: .port, uuid: .uuid}
         + (if .flow != "" then {flow: .flow} else {} end)
@@ -1436,7 +1452,7 @@ _subscription_render_singbox_pure() {
         auto_detect_interface: true
       }
     }
-  '
+  ' <<<"$proxies"
 }
 
 # ═══════════════════════════════════════════════════════════
@@ -2530,12 +2546,19 @@ safe_restart_xray() {
     return 1
   fi
 
+  local reality_ports
+  reality_ports=$(jq -r '[.inbounds[]? | select(.streamSettings.security == "reality" and .port != 443) | .port] | unique | join(", ")' "$CONFIG_FILE" 2>/dev/null) || reality_ports=""
+  if [[ -n "$reality_ports" ]]; then
+    echo -e "${YELLOW}  ⚠ REALITY использует порты, отличные от TCP/443: $reality_ports${NC}" >&2
+  fi
+
   local test_output
   test_output=$("$XRAY_BIN" run -test -format json -config "$CONFIG_FILE" 2>&1)
 
   if ! grep -q "Configuration OK" <<< "$test_output"; then
     echo -e "${RED}  ✗ Конфиг не прошёл валидацию -- Xray НЕ перезапущен${NC}"
-    echo -e "${YELLOW}  Ошибка: ${test_output}${NC}"
+    echo "  Ошибка: ${test_output}" >&2
+    echo -e "${YELLOW}  Проверьте синтаксис и параметры в $CONFIG_FILE${NC}" >&2
 
     if [[ -n "$rollback_backup" ]]; then
       echo -e "${YELLOW}  -> Восстанавливаю конфиг из бэкапа...${NC}"
@@ -2938,9 +2961,9 @@ _backend_apply_profile_lifecycle() {
 # Поставка: GitHub releases HyNetworks/hysteria (тег вида app/v2.12.3),
 # sha256 из поля digest API-ответа (плюс asset hashes.txt).
 # Юнит свой (не get.hy2.sh): пользователь hysteria + CAP_NET_BIND_SERVICE,
-# зеркально модели xray.service. TLS адаптивный: LE-серт подписки (копия
-# + certbot deploy-hook) или self-signed. masquerade 404 — до живой
-# проверки proxy-маскарада в срезе 3. Гранты per-profile — срез 3.
+# зеркально модели xray.service. TLS использует доменный LE-серт (копия
+# + certbot deploy-hook) или self-signed. При известном домене masquerade
+# проксирует HTTPS-сайт оператора. Гранты per-profile — срез 3.
 
 HYSTERIA2_BIN="${HYSTERIA2_BIN:-/usr/local/bin/hysteria}"
 HYSTERIA2_DIR="$BACKENDS_DIR/hysteria"
@@ -2995,10 +3018,10 @@ _hysteria2_fetch_release_info() {
 }
 
 # Рендер серверного конфига (чистая функция — тестируется в CI).
-# $5 = users-карта компактным JSON ({"user":"pass"}), по умолчанию пустая.
+# $5 = users-карта компактным JSON ({"user":"pass"}), $6 = домен для masquerade.
 _hysteria2_render_server_yaml() {
-  local out_file=$1 port=$2 cert=$3 key=$4 users=${5:-'{}'}
-  cat > "$out_file" <<EOF
+  local out_file=$1 port=$2 cert=$3 key=$4 users=${5:-'{}'} domain=${6:-}
+  cat > "$out_file" <<EOF || return 1
 # Generated by xrayebator — регенерируется при изменениях, руками не править.
 listen: :${port}
 
@@ -3014,8 +3037,17 @@ auth:
   userpass: ${users}
 
 masquerade:
-  type: 404
 EOF
+  if [[ -n "$domain" ]]; then
+    cat >> "$out_file" <<EOF
+  type: proxy
+  proxy:
+    url: https://${domain}/
+    rewriteHost: true
+EOF
+  else
+    printf '  type: 404\n' >> "$out_file"
+  fi
 }
 
 # Рендер systemd-юнита (чистая функция — тестируется в CI).
@@ -3043,22 +3075,72 @@ WantedBy=multi-user.target
 EOF
 }
 
-# TLS-режим: "le <domain>" при живом LE-серте подписки, иначе "selfsigned".
-# TLS-режим: "le <domain>" при живом LE-серте подписки, иначе "selfsigned".
-# Пути переопределяемы (root override, как CONFIG_FILE/PROFILES_DIR): без этого тест
-# зависел от хоста — на сервере с живым сертификатом детектор честно отвечает
-# "le <ip>", а тест ждал "selfsigned" и краснел от состояния машины, не от кода.
 HYSTERIA2_SUBSCRIPTION_DOMAIN_FILE="${HYSTERIA2_SUBSCRIPTION_DOMAIN_FILE:-/usr/local/etc/xray/.subscription_domain}"
 HYSTERIA2_LETSENCRYPT_LIVE_DIR="${HYSTERIA2_LETSENCRYPT_LIVE_DIR:-/etc/letsencrypt/live}"
+_hysteria2_operator_domains() {
+  local marker domain
+  for marker in "$HYSTERIA2_SUBSCRIPTION_DOMAIN_FILE" "$SELFSTEAL_DOMAIN_FILE"; do
+    [[ -f "$marker" ]] || continue
+    domain=$(tr -d '\r\n' < "$marker")
+    if [[ "$domain" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.[a-zA-Z]{2,}$ ]]; then
+      printf '%s\n' "$domain"
+    fi
+  done
+  # Домены, которые уже обслуживает сам Xray (REALITY serverNames). На живых
+  # нодах маркер подписки нередко хранит IP — тогда доменное имя есть только
+  # в конфиге ядра, и без этого маскарад деградировал до 404, а TLS до
+  # self-signed (живая нода 2026-12-01).
+  local cfg="${HYSTERIA2_SNI_CONFIG:-$CONFIG_FILE}"
+  [[ -f "$cfg" ]] && command -v jq >/dev/null 2>&1 || return 0
+  while IFS= read -r domain; do
+    [[ -n "$domain" ]] || continue
+    [[ "$domain" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.[a-zA-Z]{2,}$ ]] || continue
+    printf '%s\n' "$domain"
+  # tr -d '\r': на Windows-хосте jq печатает CRLF, и якорь `$` в проверке выше
+  # не совпадает с доменом, у которого в конце \r — кандидат молча отбрасывается,
+  # TLS деградирует до self-signed, а маскарад до 404. К маркерам в этой же
+  # функции тот же приём уже применяется.
+  done < <(jq -r '.inbounds[]?.streamSettings.realitySettings.serverNames[]?' "$cfg" 2>/dev/null | tr -d '\r')
+}
+
+# TLS-режим: "le <domain>" при наличии доменного LE-серта, иначе "selfsigned".
 _hysteria2_tls_mode_detect() {
-  local domain=""
-  [[ -f "$HYSTERIA2_SUBSCRIPTION_DOMAIN_FILE" ]] && \
-    domain=$(tr -d '\r\n' < "$HYSTERIA2_SUBSCRIPTION_DOMAIN_FILE" 2>/dev/null)
-  if [[ -n "$domain" && -d "$HYSTERIA2_LETSENCRYPT_LIVE_DIR/$domain" ]]; then
-    echo "le ${domain}"
-  else
-    echo "selfsigned"
+  local domain live
+  while IFS= read -r domain; do
+    live="$HYSTERIA2_LETSENCRYPT_LIVE_DIR/$domain"
+    if [[ -s "$live/fullchain.pem" && -s "$live/privkey.pem" ]]; then
+      echo "le $domain"
+      return 0
+    fi
+  done < <(_hysteria2_operator_domains)
+  echo "selfsigned"
+}
+
+_hysteria2_write_certbot_hook() {
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf '# Managed by xrayebator: обновление Hysteria 2 после продления certbot.\n'
+    printf 'dir=%q\nlive=%q\ncert_domain=%q\n' \
+      "$HYSTERIA2_DIR" "$HYSTERIA2_LETSENCRYPT_LIVE_DIR/$1" "$1"
+    cat <<'EOF'
+set -u
+domains="${RENEWED_DOMAINS:-}"
+read -r -a renewed <<< "$domains"
+matched=false
+for domain in "${renewed[@]}"; do
+  if [[ "$domain" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ || "$domain" == *:* ]]; then
+    exit 0
   fi
+  [[ "${domain,,}" == "${cert_domain,,}" ]] && matched=true
+done
+[[ "$matched" == true && "${RENEWED_LINEAGE:-$live}" == "$live" ]] || exit 0
+[[ -d "$dir" && -s "$live/fullchain.pem" && -s "$live/privkey.pem" ]] || exit 0
+cp -f "$live/fullchain.pem" "$dir/cert.pem" && cp -f "$live/privkey.pem" "$dir/key.pem" || exit 0
+chown root:hysteria "$dir/cert.pem" "$dir/key.pem" 2>/dev/null
+chmod 640 "$dir/cert.pem" "$dir/key.pem" 2>/dev/null
+systemctl restart hysteria-server
+EOF
+  } > "$HYSTERIA2_CERTBOT_HOOK" && chmod 755 "$HYSTERIA2_CERTBOT_HOOK"
 }
 
 # Системный пользователь сервиса (зеркало ensure_xray_runtime_user).
@@ -3163,13 +3245,24 @@ _hysteria2_regen_config() {
     placeholder_pass=$(_hysteria2_ensure_placeholder) || return 1
     users=$(XRAYEBATOR_JQ_SECRET="$placeholder_pass" jq -cn '{_xrayebator_placeholder: $ENV.XRAYEBATOR_JQ_SECRET}')
   fi
-  local tmp="$HYSTERIA2_DIR/.server.yaml.new"
+  local tmp="$HYSTERIA2_DIR/.server.yaml.new" masquerade_domain update_masquerade=false
+  masquerade_domain=$(_backend_field hysteria2 masquerade_domain) || return 1
+  if [[ -z "$masquerade_domain" ]]; then
+    masquerade_domain=$(_hysteria2_operator_domains | head -n 1)
+    [[ -n "$masquerade_domain" ]] && update_masquerade=true
+  fi
   _hysteria2_render_server_yaml "$tmp" "$port" \
-    "$HYSTERIA2_DIR/cert.pem" "$HYSTERIA2_DIR/key.pem" "$users" || return 1
-  _hysteria2_apply_config "$tmp"
-  local rc=$?
+    "$HYSTERIA2_DIR/cert.pem" "$HYSTERIA2_DIR/key.pem" "$users" "$masquerade_domain" || return 1
+  local rc=0
+  if ! cmp -s "$tmp" "$HYSTERIA2_DIR/server.yaml"; then
+    _hysteria2_apply_config "$tmp" || rc=$?
+  fi
   rm -f "$tmp"
-  return $rc
+  [[ "$rc" == 0 ]] || return "$rc"
+  if [[ "$update_masquerade" == true ]]; then
+    _backend_set hysteria2 '.hysteria2 |= (.masquerade = "proxy" | .masquerade_domain = $domain)' \
+      --arg domain "$masquerade_domain" || return 1
+  fi
 }
 
 # Грант hysteria2 профилю: пароль в .backends.hysteria2 профиля.
@@ -3181,13 +3274,14 @@ _hysteria2_grant_profile() {
   [[ -f "$profile_file" ]] || return 1
   local existing
   existing=$(jq -r '.backends.hysteria2.password // empty' "$profile_file" 2>/dev/null)
-  [[ -n "$existing" ]] && return 0
-  local password
-  password=$(openssl rand -hex 16) || return 1
-  XRAYEBATOR_JQ_SECRET="$password" safe_jq_write --arg u "$name" \
-    --arg c "$(date +%Y-%m-%d\ %H:%M:%S)" \
-    '.backends = ((.backends // {}) + {hysteria2: {username: $u, password: $ENV.XRAYEBATOR_JQ_SECRET, created: $c}})' \
-    "$profile_file" || return 1
+  if [[ -z "$existing" ]]; then
+    local password
+    password=$(openssl rand -hex 16) || return 1
+    XRAYEBATOR_JQ_SECRET="$password" safe_jq_write --arg u "$name" \
+      --arg c "$(date +%Y-%m-%d\ %H:%M:%S)" \
+      '.backends = ((.backends // {}) + {hysteria2: {username: $u, password: $ENV.XRAYEBATOR_JQ_SECRET, created: $c}})' \
+      "$profile_file" || return 1
+  fi
   [[ "${2:-}" == "no_regen" ]] && return 0
   _hysteria2_regen_config
 }
@@ -3208,6 +3302,12 @@ _hysteria2_grant_all_profiles() {
   done
   _hysteria2_regen_config || return 1
   echo -e "${GREEN}  ✓ Гранты Hysteria 2: выдано ${granted}, ошибок ${failed}${NC}" >&2
+  # Частичный успех — не успех: установка не должна рапортовать «готово», когда
+  # часть профилей осталась без доступа.
+  if [[ "$failed" -gt 0 ]]; then
+    echo -e "${RED}  ✗ Не удалось выдать доступ ${failed} профил(ям)${NC}" >&2
+    return 1
+  fi
   return 0
 }
 
@@ -3258,15 +3358,14 @@ _hysteria2_on_profile_event() {
 _hysteria2_profile_link_pure() {
   local profile_file=$1
   [[ -f "$profile_file" ]] || return 1
-  _backend_installed hysteria2 || return 1
-  local user pass port tls_mode sni host insecure name
+  local user pass port tls_mode sni host insecure name endpoint
   user=$(jq -r '.backends.hysteria2.username // empty' "$profile_file" 2>/dev/null)
   pass=$(jq -r '.backends.hysteria2.password // empty' "$profile_file" 2>/dev/null)
   [[ -n "$user" && -n "$pass" ]] || return 1
-  port=$(_backend_field hysteria2 port)
+  endpoint=$(jq -er '.hysteria2 | select(.installed == true) |
+    [(.port // ""), (.tls_mode // ""), (.sni // "")] | join("|")' "$BACKENDS_REGISTRY_FILE" 2>/dev/null) || return 1
+  IFS='|' read -r port tls_mode sni <<< "$endpoint"
   [[ "$port" =~ ^[0-9]+$ ]] || return 1
-  tls_mode=$(_backend_field hysteria2 tls_mode)
-  sni=$(_backend_field hysteria2 sni)
   host=$(_connection_server_address 2>/dev/null) || return 1
   [[ -n "$host" ]] || return 1
   case "$tls_mode" in
@@ -3353,7 +3452,7 @@ hysteria2_link_menu() {
   echo ""
   echo -e "${GREEN}${link}${NC}"
   echo ""
-  command -v qrencode >/dev/null 2>&1 && qrencode -t ANSIUTF8 "$link" 2>/dev/null
+  command -v qrencode >/dev/null 2>&1 && qrencode -t ANSIUTF8 2>/dev/null < <(printf '%s' "$link")
   return 0
 }
 
@@ -3479,34 +3578,23 @@ _hysteria2_install() {
   }
   mkdir -p "$HYSTERIA2_DIR"
 
-  local tls_mode sni domain=""
+  local tls_mode sni masquerade_domain masquerade=404
   tls_mode=$(_hysteria2_tls_mode_detect)
-  [[ "$tls_mode" == le\ * ]] && domain=${tls_mode#le }
   if [[ "$tls_mode" == "le "* ]]; then
-    cp -f "/etc/letsencrypt/live/${domain}/fullchain.pem" "$HYSTERIA2_DIR/cert.pem" &&
-      cp -f "/etc/letsencrypt/live/${domain}/privkey.pem" "$HYSTERIA2_DIR/key.pem" || {
-      echo -e "${RED}✗ Не удалось скопировать LE-серт из /etc/letsencrypt/live/${domain}${NC}"
+    sni=${tls_mode#le }
+    local live="$HYSTERIA2_LETSENCRYPT_LIVE_DIR/$sni"
+    cp -f "$live/fullchain.pem" "$HYSTERIA2_DIR/cert.pem" &&
+      cp -f "$live/privkey.pem" "$HYSTERIA2_DIR/key.pem" || {
+      echo -e "${RED}✗ Не удалось скопировать LE-серт из $live${NC}"
       rm -f "$tmp"
       return 1
     }
-    sni="$domain"
-    mkdir -p "$(dirname "$HYSTERIA2_CERTBOT_HOOK")"
-    cat > "$HYSTERIA2_CERTBOT_HOOK" <<'EOF'
-#!/usr/bin/env bash
-# Managed by xrayebator: обновление Hysteria 2 после продления certbot.
-set -u
-domain="${RENEWED_DOMAINS%% *}"
-[[ -n "$domain" ]] || exit 0
-dir="/usr/local/etc/xrayebator/backends/hysteria"
-live="/etc/letsencrypt/live/$domain"
-[[ -d "$dir" && -d "$live" ]] || exit 0
-cp -f "$live/fullchain.pem" "$dir/cert.pem" && cp -f "$live/privkey.pem" "$dir/key.pem" || exit 0
-chown root:hysteria "$dir/cert.pem" "$dir/key.pem" 2>/dev/null
-chmod 640 "$dir/cert.pem" "$dir/key.pem" 2>/dev/null
-systemctl restart hysteria-server
-EOF
-    chmod 755 "$HYSTERIA2_CERTBOT_HOOK"
-    echo -e "${CYAN}  ✓ TLS: LE-серт подписки (${domain}) + deploy-hook на продление${NC}"
+    if ! mkdir -p "$(dirname "$HYSTERIA2_CERTBOT_HOOK")" || ! _hysteria2_write_certbot_hook "$sni"; then
+      echo -e "${RED}✗ Не удалось установить deploy-hook Hysteria 2${NC}"
+      rm -f "$tmp"
+      return 1
+    fi
+    echo -e "${CYAN}  ✓ TLS: доменный LE-серт (${sni}) + deploy-hook на продление${NC}"
   else
     openssl ecparam -genkey -name prime256v1 -out "$HYSTERIA2_DIR/key.pem" 2>/dev/null &&
       openssl req -new -x509 -days 3650 -key "$HYSTERIA2_DIR/key.pem" \
@@ -3515,9 +3603,16 @@ EOF
       rm -f "$tmp"
       return 1
     }
+    rm -f "$HYSTERIA2_CERTBOT_HOOK" || { rm -f "$tmp"; return 1; }
     sni=""
     echo -e "${CYAN}  ✓ TLS: self-signed (клиенты с insecure=1)${NC}"
   fi
+
+  masquerade_domain="$sni"
+  if [[ -z "$masquerade_domain" ]]; then
+    masquerade_domain=$(_hysteria2_operator_domains | head -n 1)
+  fi
+  [[ -n "$masquerade_domain" ]] && masquerade=proxy
 
   # Стартовый конфиг: Hysteria не принимает пустую userpass-карту —
   # рендерим с placeholder-пользователем; реген при грантах его заменит.
@@ -3529,7 +3624,8 @@ EOF
   }
   _hysteria2_render_server_yaml "$HYSTERIA2_DIR/server.yaml" "$port" \
     "$HYSTERIA2_DIR/cert.pem" "$HYSTERIA2_DIR/key.pem" \
-    "$(XRAYEBATOR_JQ_SECRET="$placeholder_pass" jq -cn '{_xrayebator_placeholder: $ENV.XRAYEBATOR_JQ_SECRET}')"
+    "$(XRAYEBATOR_JQ_SECRET="$placeholder_pass" jq -cn '{_xrayebator_placeholder: $ENV.XRAYEBATOR_JQ_SECRET}')" \
+    "$masquerade_domain" || { rm -f "$tmp"; return 1; }
   _hysteria2_apply_sysctl
 
   echo -e "${CYAN}  → Устанавливаю бинарник и юнит...${NC}"
@@ -3561,15 +3657,13 @@ EOF
   open_firewall_port "$port" udp
 
   # Реестр — последним шагом: записи появляются только у живого бэкенда.
-  _backend_set hysteria2 '(.hysteria2.installed) = true' &&
-    _backend_set hysteria2 '(.hysteria2.version) = $v' --arg v "$version" &&
-    _backend_set hysteria2 '(.hysteria2.port) = $port' --argjson port "$port" &&
-    _backend_set hysteria2 '(.hysteria2.unit) = $u' --arg u "$HYSTERIA2_UNIT" &&
-    _backend_set hysteria2 '(.hysteria2.tls_mode) = $m' --arg m "$tls_mode" &&
-    _backend_set hysteria2 '(.hysteria2.sni) = $s' --arg s "$sni" &&
-    _backend_set hysteria2 '(.hysteria2.masquerade) = "404"' &&
-    _backend_set hysteria2 '(.hysteria2.obfs) = false' &&
-    _backend_set hysteria2 '(.hysteria2.sub_body) = true' || {
+  _backend_set hysteria2 '.hysteria2 = {
+      installed: true, version: $version, port: $port, unit: $unit,
+      tls_mode: $tls_mode, sni: $sni, masquerade: $masquerade,
+      masquerade_domain: $masquerade_domain, obfs: false, sub_body: true
+    }' --arg version "$version" --argjson port "$port" --arg unit "$HYSTERIA2_UNIT" \
+      --arg tls_mode "$tls_mode" --arg sni "$sni" --arg masquerade "$masquerade" \
+      --arg masquerade_domain "$masquerade_domain" || {
     echo -e "${RED}✗ Не удалось записать реестр бэкендов${NC}"
     _hysteria2_install_rollback
     return 1
@@ -3579,13 +3673,15 @@ EOF
   # grant_all (CLI --grant-all), no_prompt (CLI по умолчанию).
   local grant_mode=${2:-prompt}
   if [[ "$grant_mode" == "grant_all" ]]; then
-    _hysteria2_grant_all_profiles
+    _hysteria2_grant_all_profiles || return 1
   elif [[ "$grant_mode" != "no_prompt" ]]; then
     echo ""
     echo -n -e "${YELLOW}Выдать доступ Hysteria 2 всем существующим профилям? [y/N]: ${NC}"
     local grant_ans
     read -r grant_ans || grant_ans=N
-    [[ "$grant_ans" =~ ^[yYдД]$ ]] && _hysteria2_grant_all_profiles
+    if [[ "$grant_ans" =~ ^[yYдД]$ ]]; then
+      _hysteria2_grant_all_profiles || return 1
+    fi
   fi
 
   echo ""
@@ -3738,7 +3834,7 @@ hysteria2_link_command() {
     echo '{"ok":false,"error":"Нет гранта Hysteria 2 или бэкенд не установлен"}'
     return 1
   }
-  jq -n --arg n "$name" --arg l "$link" '{ok: true, name: $n, link: $l}'
+  jq -Rs --arg n "$name" '{ok: true, name: $n, link: .}' < <(printf '%s' "$link")
 }
 
 # Меню 13: сводный статус всех бэкендов.
@@ -3918,7 +4014,8 @@ AWG_REPO_TOOLS="amnezia-vpn/amneziawg-tools"
 # Jc=5, Jmin=10, Jmax=50, H1–H4=1..4 (WG-магия), S1/S2 12..150, S3/S4 12..64
 # (лимиты их валидатора), S1+56≠S2, S1..S4 уникальные. HPK — 32 байта base64.
 _awg_gen_junk() {
-  local jc jmin jmax s1 s2 s3 s4 h1 h2 h3 h4 hpk
+  local jc jmin jmax s1 s2 s3 s4 h1 h2 h3 h4 hpk cpa
+  local ra rto rat ka mha
   jc=5                                                 # дефолт Amnezia
   jmin=10
   jmax=50
@@ -3935,19 +4032,78 @@ _awg_gen_junk() {
   h1=1; h2=2; h3=3; h4=4                               # WG-магия, дефолт Amnezia
   # tr -d '\r\n': на Windows-хосте (Git Bash/MSYS) openssl печатает CRLF, а HeaderProtectionKey — base64, передаваемый клиенту как есть. Артефакт не должен просочиться в server-params.json и в клиентские .conf.
   hpk=$(openssl rand -base64 32 2>/dev/null | tr -d '\r\n') || return 1
+  # --- Transport protection (AWG 3.x). До этого мы выдавали только HPK и
+  # RandomTrailers, хотя «3.1» в документации Amnezia — это ещё и рандомизация
+  # размеров и таймингов. Без них повторяемость пакетов и постоянные интервалы
+  # остаются ровно тем, что анализирует поведенческий DPI.
+  # ContentPaddingAddition: рекомендация Amnezia — 2..10 (наименьшее рабочее
+  # значение; паддинг добавляет объём каждому пакету).
+  cpa_low=$((RANDOM % 4 + 2))                          # 2..5
+  cpa_high=$((cpa_low + RANDOM % 6))                   # +0..5, остаётся в 2..10
+  # Таймеры задаются ДИАПАЗОНОМ (range<uint16>): постоянный интервал — признак.
+  # Значения берём вокруг дефолтов WireGuard, но с разбросом.
+  ra=$((RANDOM % 61 + 110))                            # RekeyAfterTime  110..170
+  rto=$((RANDOM % 3 + 5))                              # RekeyTimeout    5..7
+  rat=$((RANDOM % 41 + 170))                           # RejectAfterTime 170..210
+  ka=$((RANDOM % 5 + 8))                               # KeepaliveTimeout 8..12
+  mha=$((RANDOM % 3 + 5))                              # MaxHandshakeAttempts 5..7
   jq -n --argjson jc "$jc" --argjson jmin "$jmin" --argjson jmax "$jmax" \
     --argjson s1 "$s1" --argjson s2 "$s2" --argjson s3 "$s3" --argjson s4 "$s4" \
     --argjson h1 "$h1" --argjson h2 "$h2" --argjson h3 "$h3" --argjson h4 "$h4" \
     --arg hpk "$hpk" \
+    --arg cpa "${cpa_low}-${cpa_high}" \
+    --arg ra "$((ra))-$((ra + RANDOM % 31 + 20))" \
+    --arg rto "${rto}-$((rto + RANDOM % 3 + 2))" \
+    --arg rat "$((rat))-$((rat + RANDOM % 41 + 30))" \
+    --arg ka "${ka}-$((ka + RANDOM % 4 + 3))" \
+    --arg mha "${mha}-$((mha + RANDOM % 3 + 1))" \
     '{Jc:$jc, Jmin:$jmin, Jmax:$jmax, S1:$s1, S2:$s2, S3:$s3, S4:$s4,
-      H1:$h1, H2:$h2, H3:$h3, H4:$h4, HeaderProtectionKey: $hpk}'
+      H1:$h1, H2:$h2, H3:$h3, H4:$h4, HeaderProtectionKey: $hpk,
+      ContentPaddingAddition: $cpa,
+      RekeyAfterTime: $ra, RekeyTimeout: $rto, RejectAfterTime: $rat,
+      KeepaliveTimeout: $ka, MaxHandshakeAttempts: $mha}'
+}
+
+# Клиентские junk-параметры (Jc/Jmin/Jmax). По документации AmneziaWG они
+# client-side: junk-пакеты уходят ДО handshake и получателем не разбираются
+# вообще (падают в ветку Unknown), поэтому сверять их с сервером не нужно и
+# расхождение ничего не ломает. Держать их одинаковыми у всех клиентов нельзя:
+# «identical junk train across a hundred clients is a ready-made pattern for DPI».
+# Значения выводятся детерминированно из seed (имя профиля + его публичный ключ),
+# поэтому уникальны для клиента, стабильны между вызовами и не требуют ни
+# хранения состояния, ни миграции уже выданных профилей.
+# $1 — seed. Печатает JSON {Jc,Jmin,Jmax}.
+_awg_client_jitter_pure() {
+  local seed=${1:-} h n1 n2 n3 jc jmin jmax
+  [[ -n "$seed" ]] || return 1
+  h=$(printf '%s' "$seed" | sha256sum | cut -c1-16) || return 1
+  [[ "$h" =~ ^[0-9a-f]{16}$ ]] || return 1
+  n1=$((16#${h:0:4})); n2=$((16#${h:4:4})); n3=$((16#${h:8:4}))
+  jc=$(( n1 % 5 + 3 ))                        # 3..7 — рекомендация спеки
+  jmin=$(( n2 % 11 + 10 ))                    # 10..20
+  jmax=$(( jmin + 20 + (n3 % 41) ))           # jmin+20..jmin+60, всегда > jmin
+  jq -cn --argjson jc "$jc" --argjson jmin "$jmin" --argjson jmax "$jmax" \
+    --arg id "${h:0:12}" \
+    '{Jc:$jc, Jmin:$jmin, Jmax:$jmax, seed_id:$id}'
 }
 
 # Догенерация 3.1-полей в старом server-params.json (установки до 3.1-этапа):
-# добавляет S3/S4 (≥12, уникальные) и HeaderProtectionKey, если их нет.
+# добавляет S3/S4 (≥12, уникальные), HeaderProtectionKey и transport-protection
+# диапазоны (ContentPaddingAddition + таймеры), если их нет.
+# ВАЖНО: проверяем не только «3.1-минимум» (S3/S4/HPK), но и транспортные поля.
+# Иначе установка, прошедшая ранний 3.1-этап, навсегда остаётся с HPK, но без
+# рандомизации размеров и таймингов — то есть ровно с теми постоянными
+# признаками, которые анализирует поведенческий DPI.
+_AWG_31_MIN_KEYS=(S3 S4 HeaderProtectionKey)
+_AWG_TRANSPORT_KEYS=(ContentPaddingAddition RekeyAfterTime RekeyTimeout \
+                     RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts)
 _awg_ensure_31_params() {
   local junk=$1
-  if jq -e 'has("S3") and has("S4") and has("HeaderProtectionKey")' <<<"$junk" >/dev/null 2>&1; then
+  if jq -e 'has("S3") and has("S4") and has("HeaderProtectionKey")
+            and has("ContentPaddingAddition") and has("RekeyAfterTime")
+            and has("RekeyTimeout") and has("RejectAfterTime")
+            and has("KeepaliveTimeout") and has("MaxHandshakeAttempts")' \
+       <<<"$junk" >/dev/null 2>&1; then
     echo "$junk"
     return 0
   fi
@@ -3960,8 +4116,33 @@ _awg_ensure_31_params() {
   while (( s4 == s1 || s4 == s2 || s4 == s3 )); do s4=$((RANDOM % 53 + 12)); done
   # tr -d '\r\n': на Windows-хосте (Git Bash/MSYS) openssl печатает CRLF, а HeaderProtectionKey — base64, передаваемый клиенту как есть. Артефакт не должен просочиться в server-params.json и в клиентские .conf.
   hpk=$(openssl rand -base64 32 2>/dev/null | tr -d '\r\n') || return 1
-  jq -n --argjson j "$junk" --argjson s3 "$s3" --argjson s4 "$s4" --arg hpk "$hpk" \
-    '$j + {S3: $s3, S4: $s4, HeaderProtectionKey: $hpk}'
+  local cpa_low=$((RANDOM % 4 + 2))                  # 2..5
+  local cpa="${cpa_low}-$((cpa_low + RANDOM % 6))"   # остаётся в 2..10
+  local ra=$((RANDOM % 61 + 110))
+  local rto=$((RANDOM % 3 + 5))
+  local rat=$((RANDOM % 41 + 170))
+  local ka=$((RANDOM % 5 + 8))
+  local mha=$((RANDOM % 3 + 5))
+  # Не затираем уже существующие значения: досоздаём только недостающие.
+  jq -n --argjson j "$junk" \
+    --argjson s3 "$s3" --argjson s4 "$s4" --arg hpk "$hpk" \
+    --arg cpa "$cpa" \
+    --arg ra "$ra-$((ra + RANDOM % 31 + 20))" \
+    --arg rto "$rto-$((rto + RANDOM % 3 + 2))" \
+    --arg rat "$rat-$((rat + RANDOM % 41 + 30))" \
+    --arg ka "$ka-$((ka + RANDOM % 4 + 3))" \
+    --arg mha "$mha-$((mha + RANDOM % 3 + 1))" '
+    $j
+    + (if ($j|has("S3")) then {} else {S3:$s3} end)
+    + (if ($j|has("S4")) then {} else {S4:$s4} end)
+    + (if ($j|has("HeaderProtectionKey")) then {} else {HeaderProtectionKey:$hpk} end)
+    + (if ($j|has("ContentPaddingAddition")) then {} else {ContentPaddingAddition:$cpa} end)
+    + (if ($j|has("RekeyAfterTime")) then {} else {RekeyAfterTime:$ra} end)
+    + (if ($j|has("RekeyTimeout")) then {} else {RekeyTimeout:$rto} end)
+    + (if ($j|has("RejectAfterTime")) then {} else {RejectAfterTime:$rat} end)
+    + (if ($j|has("KeepaliveTimeout")) then {} else {KeepaliveTimeout:$ka} end)
+    + (if ($j|has("MaxHandshakeAttempts")) then {} else {MaxHandshakeAttempts:$mha} end)
+    '
 }
 
 # Свободный высокий UDP-порт под интерфейс (не как у hysteria).
@@ -4032,6 +4213,16 @@ EOF
     # Формат булевых в парсере awg (kernel UAPI): on/off, НЕ true/false.
     [[ "$fe_rt" == true ]] && printf 'RandomTrailers = on\n' >> "$out_file"
     [[ "$fe_dc" == true ]] && printf 'DisableCookies = on\n' >> "$out_file"
+    # Transport protection: рандомизация размеров и таймингов. Только вместе с
+    # 3.1 — в формате 2.0 этих ключей не существует.
+    if [[ "$fe_rt" == true ]]; then
+      local v
+      for v in ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime \
+               KeepaliveTimeout MaxHandshakeAttempts; do
+        local val; val=$(jq -r --arg k "$v" '.[$k] // empty' <<<"$params")
+        [[ -n "$val" ]] && printf '%s = %s\n' "$v" "$val" >> "$out_file"
+      done
+    fi
     cat >> "$out_file" <<EOF
 # Managed by xrayebator — peer-секции добавляет _awg_regen_config.
 PostUp = iptables -A FORWARD -i ${AWG_IFACE} -j ACCEPT; iptables -t nat -A POSTROUTING -o ${iface} -j MASQUERADE
@@ -4845,6 +5036,15 @@ _awg_client_conf_pure() {
   local fe_hpk=$(jq -r '.hpk // false' <<<"$features")
   local fe_rt=$(jq -r '.rt // false' <<<"$features")
   local hpk=$(jq -r '.HeaderProtectionKey // empty' <<<"$junk")
+  # Jc/Jmin/Jmax — client-side (см. _awg_client_jitter_pure): у каждого профиля
+  # своя junk-тренировка, иначе одинаковый старт у сотни клиентов сам является
+  # паттерном для DPI. Остальные поля (S1-S4, H1-H4, HPK) обязаны совпадать с
+  # сервером — их не трогаем.
+  local jitter jc jmin jmax
+  jitter=$(_awg_client_jitter_pure "$name:$cpub") || return 1
+  jc=$(jq -r '.Jc' <<<"$jitter")
+  jmin=$(jq -r '.Jmin' <<<"$jitter")
+  jmax=$(jq -r '.Jmax' <<<"$jitter")
   {
     # Самодокументирующаяся шапка (этап 2, срез D): в AmneziaVPN видно, что
     # профиль живёт вне V2Ray/HAPP-мира и how to перекачать конфиг.
@@ -4856,9 +5056,9 @@ _awg_client_conf_pure() {
 PrivateKey = ${cpriv}
 Address = ${addr}/32
 MTU = ${mtu:-1280}
-Jc = $(jq -r '.Jc' <<<"$junk")
-Jmin = $(jq -r '.Jmin' <<<"$junk")
-Jmax = $(jq -r '.Jmax' <<<"$junk")
+Jc = ${jc}
+Jmin = ${jmin}
+Jmax = ${jmax}
 S1 = $(jq -r '.S1' <<<"$junk")
 S2 = $(jq -r '.S2' <<<"$junk")
 EOF
@@ -4872,6 +5072,16 @@ EOF
     [[ "$fe_hpk" == true && -n "$hpk" ]] && printf 'HeaderProtectionKey = %s\n' "$hpk"
     [[ "$fe_rt" == true ]] && printf 'RandomTrailers = on\n'
     [[ "$fe_dc" == true ]] && printf 'DisableCookies = on\n'
+    # Transport protection 3.x — объявляем приёмнику те же диапазоны, что у
+    # сервера. Работает только когда 3.1 включён (fe_rt).
+    if [[ "$fe_rt" == true ]]; then
+      local k tv
+      for k in ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime \
+               KeepaliveTimeout MaxHandshakeAttempts; do
+        tv=$(jq -r --arg k "$k" '.[$k] // empty' <<<"$junk")
+        [[ -n "$tv" ]] && printf '%s = %s\n' "$k" "$tv"
+      done
+    fi
     cat <<EOF
 
 [Peer]
@@ -5961,9 +6171,16 @@ migrate_xhttp_extra_restore() {
       if safe_jq_write --argjson port "$port" '
         (.inbounds[] | select(.port == $port) | .streamSettings.xhttpSettings.extra) = {
           "xPaddingBytes": "100-1000",
+          # cMaxLifetimeMs в ядре Xray нет: строки json:"cMaxLifetimeMs" в
+          # бинаре 26.11.9 не встречается (контроль: известные ключи дают 3
+          # вхождения, несуществующие — 0). Поле не ломало конфиг только
+          # потому, что extra парсится как RawMessage и неизвестные ключи
+          # игнорируются, но реального влияния на соединения у него нет.
+          # Вместо него hMaxReusableSecs/hMaxRequestTimes — они в ядре есть.
           "xmux": {
             "maxConcurrency": "16-32",
-            "cMaxLifetimeMs": "10000-30000"
+            "hMaxRequestTimes": "600-900",
+            "hMaxReusableSecs": "1800-3000"
           },
           "noSSEHeader": true,
           "scMaxEachPostBytes": "1000000-2000000",
@@ -6201,6 +6418,12 @@ migrate_xmux_explicit_2026() {
             "hMaxReusableSecs": "1800-3000",
             "hKeepAlivePeriod": 0
           }
+        # Буферизация и период stream-up: без явных значений ядро берёт свои
+        # дефолты, а короткий stream-up — это узнаваемый временной профиль.
+        # Ключи проверены в бинаре 26.11.9 (json:"scMaxBufferedPosts",
+        # json:"scStreamUpServerSecs") — оба присутствуют.
+        | .scMaxBufferedPosts = 20
+        | .scStreamUpServerSecs = "90-180"
       )
     ' "$CONFIG_FILE"; then
       ((migrated++))
@@ -6828,18 +7051,16 @@ _cascade_parse_vless_uri() {
     return 1
   fi
 
-  jq -n \
+  XRAYEBATOR_CASCADE_UUID="$uuid" XRAYEBATOR_CASCADE_SHORT_ID="$short_id" \
+    XRAYEBATOR_CASCADE_PATH="$xhttp_path" jq -n \
     --arg address "$address" \
     --argjson port "$port" \
-    --arg uuid "$uuid" \
     --arg transport "$transport" \
     --arg sni "$sni" \
     --arg fingerprint "$fingerprint" \
     --arg public_key "$public_key" \
-    --arg short_id "$short_id" \
     --arg flow "$flow" \
     --arg packet_encoding "$packet_encoding" \
-    --arg xhttp_path "$xhttp_path" \
     --arg xhttp_host "$xhttp_host" \
     --arg xhttp_mode "$xhttp_mode" '
       {
@@ -6847,19 +7068,19 @@ _cascade_parse_vless_uri() {
         tag: "cascade-upstream",
         address: $address,
         port: $port,
-        uuid: $uuid,
+        uuid: $ENV.XRAYEBATOR_CASCADE_UUID,
         transport: $transport,
         sni: $sni,
         fingerprint: $fingerprint,
         public_key: $public_key,
-        short_id: $short_id
+        short_id: $ENV.XRAYEBATOR_CASCADE_SHORT_ID
       }
       + (if $transport == "tcp" then
           (if $flow == "" then {} else {flow: $flow} end)
           + (if $packet_encoding == "" then {} else {packet_encoding: $packet_encoding} end)
         else
           {
-            xhttp_path: $xhttp_path,
+            xhttp_path: $ENV.XRAYEBATOR_CASCADE_PATH,
             xhttp_host: $xhttp_host,
             xhttp_mode: $xhttp_mode
           }
@@ -7013,6 +7234,180 @@ _cascade_build_fragment_outbound_json() {
     }
   }'
 }
+
+private_cascade_command() (
+  local usage='Usage: xrayebator private-cascade render --policy-file FILE --upstream-file FILE --output FILE'
+  local policy="" upstream="" output="" workdir relay_password dispatch_id
+  local -a links=()
+  if [[ "$#" -eq 1 && "$1" == "--help" ]]; then
+    printf '%s\n' "$usage"
+    return 0
+  fi
+  if [[ "${1:-}" != "render" ]]; then
+    printf '%s\n' "$usage" >&2
+    return 1
+  fi
+  shift
+  while [[ $# -ge 2 ]]; do
+    case "$1" in
+      --policy-file) [[ -z "$policy" ]] || break; policy=$2 ;;
+      --upstream-file) [[ -z "$upstream" ]] || break; upstream=$2 ;;
+      --output) [[ -z "$output" ]] || break; output=$2 ;;
+      *) break ;;
+    esac
+    shift 2
+  done
+  if [[ $# -ne 0 || -z "$policy" || -z "$upstream" || "$output" != *.json ]]; then
+    printf '%s\n' "$usage" >&2
+    return 1
+  fi
+  local input
+  for input in "$policy" "$upstream"; do
+    if [[ ! -f "$input" || -L "$input" || "$(stat -c '%a:%u' -- "$input" 2>/dev/null)" != "600:$EUID" ]]; then
+      printf 'Private cascade inputs must be regular mode-0600 files owned by the caller.\n' >&2
+      return 1
+    fi
+  done
+  if [[ -e "$output" || -L "$output" ]]; then
+    printf 'Private cascade output already exists.\n' >&2
+    return 1
+  fi
+  local min_xray_version="26.6.27" xray_version
+  if ! xray_version=$("$XRAY_BIN" version 2>/dev/null) ||
+     ! [[ $xray_version =~ ^Xray[[:blank:]]+([0-9]+\.[0-9]+\.[0-9]+)([[:space:]]|$) ]] ||
+     ! _xray_version_at_least_pure "${BASH_REMATCH[1]}" "$min_xray_version"; then
+    printf 'Private cascade requires Xray-core %s or newer.\n' "$min_xray_version" >&2
+    return 1
+  fi
+  mapfile -t links < "$upstream" || return 1
+  if [[ "${#links[@]}" -ne 1 ]]; then
+    printf 'The upstream file must contain exactly one VLESS link.\n' >&2
+    return 1
+  fi
+  umask 077
+  workdir=$(mktemp -d "$(dirname -- "$output")/.xrayebator-private-cascade.XXXXXX") || return 1
+  trap 'rm -rf -- "$workdir"' EXIT
+  _cascade_parse_vless_uri "${links[0]%$'\r'}" > "$workdir/upstream.json" || return 1
+  _cascade_build_outbound_json "$workdir/upstream.json" > "$workdir/outbound.json" || return 1
+  _cascade_build_fragment_outbound_json > "$workdir/fragment.json" || return 1
+
+  relay_password=$(openssl rand -hex 24) || return 1
+  dispatch_id=$(uuidgen) || return 1
+  [[ "$relay_password" =~ ^[a-f0-9]{48}$ && "$dispatch_id" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]] || return 1
+
+  CASCADE_RELAY_PASSWORD="$relay_password" CASCADE_DISPATCH_ID="$dispatch_id" \
+  jq -e --slurpfile policies "$policy" --slurpfile upstream "$workdir/outbound.json" \
+    --slurpfile fragment "$workdir/fragment.json" '
+    def selectors: type == "array" and all(.[]; type == "string" and length > 0);
+    def optional_selectors($key): (has($key) | not) or (.[$key] | selectors);
+    def port_number: type == "number" and floor == . and . >= 1 and . <= 65535;
+    def optional_port($key): (has($key) | not) or (.[$key] | port_number and . >= 1024);
+    def ipv4:
+      type == "string" and (split(".") |
+        length == 4 and all(.[]; test("^(0|[1-9][0-9]{0,2})$") and tonumber <= 255));
+    def valid_policy:
+      type == "object" and
+      ((keys - ["inbound_tag", "client_id", "listen", "port", "russia_only_domains",
+                "blocked_domains", "blocked_ips", "russian_domains", "russian_ips",
+                "udp_relay_port", "udp_dispatch_port"]) | length == 0) and
+      (.inbound_tag | type == "string" and length > 0) and
+      (.client_id | type == "string" and test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")) and
+      (.listen | ipv4) and
+      (.port | port_number) and
+      optional_port("udp_relay_port") and optional_port("udp_dispatch_port") and
+      (.udp_relay_port // 15444 | port_number) and
+      (.udp_dispatch_port // 15445 | port_number) and
+      ([.port, (.udp_relay_port // 15444), (.udp_dispatch_port // 15445)] | unique | length == 3) and
+      (.blocked_domains | selectors) and (.blocked_ips | selectors) and
+      ((.blocked_domains + .blocked_ips) | length > 0) and
+      optional_selectors("russia_only_domains") and
+      optional_selectors("russian_domains") and optional_selectors("russian_ips");
+    def rule($field; $values; $target):
+      if ($values | length) == 0 then empty
+      else {type:"field", ($field):$values, outboundTag:$target} end;
+    def direct($tag; $final_rules):
+      # Older cores resolve Freedom destinations before applying sockopt.
+      {tag:$tag, protocol:"freedom",
+       settings:{domainStrategy:"ForceIPv4", finalRules:$final_rules},
+       streamSettings:{sockopt:{domainStrategy:"ForceIPv4"}}};
+
+    if ($policies | length) != 1 or ($policies[0] | valid_policy | not)
+    then error("Invalid private cascade policy") else . end |
+    ($policies[0] | .udp_relay_port //= 15444 | .udp_dispatch_port //= 15445) as $p |
+    [.inbounds[]? | select(.tag == $p.inbound_tag)] as $matches |
+    if ($matches | length) != 1 then error("Select one configured ingress inbound") else . end |
+    $matches[0] as $in |
+    ($in.settings.clients[0] // {}) as $template_client |
+    ($p.client_id | ascii_downcase) as $client_id |
+    any(.inbounds[]?.settings.clients[]?; (.id // "" | ascii_downcase) == $client_id) as $client_exists |
+    if $in.protocol != "vless" or $in.streamSettings.security != "reality" or
+       (($in.streamSettings.network // "tcp") | IN("tcp","raw","xhttp") | not) or
+       ($in.settings.decryption // "none") != "none" or
+       (($in.settings.fallbacks // []) | length) != 0 or
+       $client_exists or
+       (($in.streamSettings.realitySettings.serverNames // []) | length) == 0
+    then error("Ingress needs standard VLESS Reality TCP/XHTTP and a new private client UUID")
+    else . end |
+    ["192.0.2.53"] as $dns_ips |
+    ($dns_ips + ["geoip:private","::/0"]) as $denied_ips |
+    ($denied_ips + $p.blocked_ips) as $protected_ips |
+    ($p.russia_only_domains // []) as $russia_only |
+    ($p.russian_ips // ["geoip:ru"]) as $russian_ips |
+    {
+      log:{loglevel:"warning", access:"none"},
+      dns:{servers:["https+local://1.1.1.1/dns-query","localhost"], queryStrategy:"UseIPv4"},
+      inbounds: [($in | .listen=$p.listen | .port=$p.port | .tag="private-cascade-entry" |
+        .settings.clients=[($template_client | {id:$client_id} + (if .flow then {flow} else {} end))] |
+        .sniffing={enabled:true, destOverride:["http","tls","quic"], routeOnly:false,
+                   ipsExcluded:$denied_ips}),
+        {tag:"private-cascade-udp-dispatch", listen:"127.0.0.1", port:$p.udp_dispatch_port,
+         protocol:"vless", settings:{decryption:"none", clients:[{id:env.CASCADE_DISPATCH_ID}]},
+         streamSettings:{network:"tcp", security:"none"},
+         sniffing:{enabled:true, destOverride:["quic"], routeOnly:false, ipsExcluded:$denied_ips}}
+      ],
+      outbounds:[
+        {tag:"block",protocol:"blackhole"},
+        {tag:"private-cascade-dns",protocol:"dns"},
+        direct("direct"; [{action:"block", ip:$protected_ips}]),
+        (if ($russia_only | length) > 0
+         then direct("direct-russia-only"; [{action:"block", ip:$denied_ips}])
+         else empty end),
+        (if ($russian_ips | length) > 0
+         then direct("direct-russian-ip"; [
+           {action:"block", ip:$protected_ips},
+           {action:"allow", ip:$russian_ips},
+           {action:"block"}
+         ])
+         else empty end),
+        {tag:"private-cascade-udp-relay", protocol:"trojan",
+         settings:{servers:[{address:"127.0.0.1", port:$p.udp_relay_port, password:env.CASCADE_RELAY_PASSWORD}]},
+         streamSettings:{network:"tcp", security:"none"}},
+        $fragment[0], $upstream[0]
+      ],
+      routing:{domainStrategy:"IPOnDemand",rules:[
+        # Split mutable public XUDP before DNS or any destination-based route.
+        {type:"field", inboundTag:["private-cascade-entry"], network:"udp",outboundTag:"private-cascade-udp-relay"},
+        {type:"field", inboundTag:["private-cascade-udp-dispatch"], network:"tcp",outboundTag:"block"},
+        {type:"field", ip:$dns_ips, port:53, network:"tcp,udp",outboundTag:"private-cascade-dns"},
+        {type:"field", ip:$denied_ips,outboundTag:"block"},
+        rule("domain"; $russia_only; "direct-russia-only"),
+        rule("domain"; $p.blocked_domains; "cascade-upstream"),
+        rule("ip"; $p.blocked_ips; "cascade-upstream"),
+        rule("domain"; $p.russian_domains // ["domain:ru","domain:xn--p1ai"]; "direct"),
+        rule("ip"; $russian_ips; "direct-russian-ip"),
+        {type:"field",network:"tcp,udp",outboundTag:"cascade-upstream"}
+      ]}
+    }
+  ' "$CONFIG_FILE" > "$workdir/config.json" || return 1
+
+  if ! XRAY_LOCATION_ASSET="${XRAY_LOCATION_ASSET:-/usr/local/share/xray}" \
+      "$XRAY_BIN" run -test -config "$workdir/config.json" > "$workdir/xray-test.log" 2>&1; then
+    printf 'Xray rejected the private cascade candidate. Verify the selected inbound and installed geo assets.\n' >&2
+    return 1
+  fi
+  ln -T -- "$workdir/config.json" "$output" || return 1
+  printf 'Private cascade config validated and written: %s\n' "$output"
+)
 
 _cascade_apply_current_upstream() {
   local reason=${1:-cascade_apply}
@@ -7230,6 +7625,401 @@ enable_cascade_mode() {
   read -r _
 }
 
+# --- WARP (Cloudflare WireGuard) как выходной адрес ------------------------------
+# Зачем: статья «Методичка по построению VPN, осень 2026» (раздел 2) требует, чтобы
+# пользовательский трафик НЕ выходил с адреса входа — иначе российские приложения
+# узнают внешний IP и его выжигают. WARP даёт выходной адрес Cloudflare: бесплатно,
+# не нужен второй IP у хостера (второй адрес в той же подсети заблокируют вместе
+# с первым) и не нужен второй сервер под шлюз.
+# Проверено живьём: адрес выхода подменяется на принадлежащий Cloudflare (warp=on).
+WARP_STATE_DIR="${WARP_STATE_DIR:-$BACKENDS_ROOT/warp}"
+WARP_STATE_FILE="$WARP_STATE_DIR/warp.json"
+WARP_TAG="warp-out"
+WARP_DEFAULT_ENDPOINT="engage.cloudflareclient.com:2408"
+# Классический anycast-адрес WARP. Используется, когда резолвер отдаёт только
+# AAAA, а IPv6 на хосте не работает: хендшейк уходит в никуда, outbound
+# печатает "Using kernel TUN", принимает соединение клиента и не возвращает
+# ни байта. Проверено на живом хосте: с литералом адрес выхода принадлежит
+# Cloudflare и http=200,
+# с hostname — пусто.
+WARP_FALLBACK_V4="162.159.192.1:2408"
+
+# Резолвит эндпоинт WARP, предпочитая IPv4-литерал, если хост до него достаёт.
+# Приоритет: работающий A-запись -> работающая AAAA -> литерал -> hostname.
+# Печатает "<host>:<port>" (IPv6 в скобках).
+_warp_resolve_endpoint() {
+  local host="${WARP_DEFAULT_ENDPOINT%:*}" port="${WARP_DEFAULT_ENDPOINT##*:}"
+  local a aaaa
+  a=$(getent ahostsv4 "$host" 2>/dev/null | awk 'NR==1{print $1}') || a=""
+  aaaa=$(getent ahostsv6 "$host" 2>/dev/null | awk 'NR==1{print $1}') || aaaa=""
+
+  # UDP-«проверка»: connect() на датаграмме не шлёт пакет, но выбирает маршрут,
+  # поэтому отсекает семейство без маршрута (типичный IPv6-only DNS на
+  # IPv4-only хосте).
+  _warp_can_route() {
+    local addr=$1
+    [[ -n "$addr" ]] || return 1
+    timeout 2 bash -c "exec 3<>/dev/udp/$addr/$port" 2>/dev/null || return 1
+  }
+
+  if [[ -n "$a" ]] && _warp_can_route "$a"; then
+    printf '%s:%s\n' "$a" "$port"
+    return 0
+  fi
+  if [[ -n "$aaaa" ]] && _warp_can_route "$aaaa"; then
+    printf '[%s]:%s\n' "$aaaa" "$port"
+    return 0
+  fi
+  if _warp_can_route "${WARP_FALLBACK_V4%:*}"; then
+    printf '%s\n' "$WARP_FALLBACK_V4"
+    return 0
+  fi
+  printf '%s\n' "$WARP_DEFAULT_ENDPOINT"
+  return 0
+}
+
+# Парсинг значения из TOML без зависимости от python3.11+ (tomllib). На Ubuntu
+# 22.04 стоит python3.10, где tomllib нет, — поэтому обычный sed по ключу.
+_warp_toml_get() {
+  local file=$1 key=$2
+  [[ -f "$file" ]] || return 1
+  sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*\"\(.*\)\"[[:space:]]*\$/\1/p" "$file" | head -1
+}
+
+# Регистрация WARP через wgcf. Ключи и reserved сохраняются в 0600 JSON.
+# reserved (3 байта) — часть client_id из регистрации; без него WARP молчит.
+warp_setup_workhorse() {
+  local dir tmp
+  mkdir -p "$WARP_STATE_DIR" || return 1
+  chmod 750 "$WARP_STATE_DIR" 2>/dev/null
+  if ! command -v wgcf >/dev/null 2>&1; then
+    echo -e "${CYAN}  → Установка wgcf...${NC}" >&2
+    local arch ver
+    arch=$(uname -m); [[ "$arch" == "x86_64" ]] && arch=amd64
+    [[ "$arch" == "aarch64" ]] && arch=arm64
+    ver=$(curl -fsSL --connect-timeout 10 --max-time 30 \
+      https://api.github.com/repos/ViRb3/wgcf/releases/latest 2>/dev/null \
+      | jq -r '.tag_name // empty') || true
+    [[ -n "$ver" ]] || { echo -e "${RED}✗ Не удалось узнать версию wgcf${NC}" >&2; return 1; }
+    if ! curl -fsSL --connect-timeout 20 --max-time 120 \
+        "https://github.com/ViRb3/wgcf/releases/download/${ver}/wgcf_${ver#v}_linux_${arch}" \
+        -o /usr/local/bin/wgcf; then
+      echo -e "${RED}✗ Не удалось скачать wgcf${NC}" >&2
+      return 1
+    fi
+    chmod 755 /usr/local/bin/wgcf
+  fi
+  tmp=$(mktemp -d) || return 1
+  # shellcheck disable=SC2064
+  trap "rm -rf -- '$tmp'" RETURN
+  ( cd "$tmp" && wgcf register --accept-tos >/dev/null 2>&1 && wgcf generate >/dev/null 2>&1 ) || {
+    echo -e "${RED}✗ wgcf не смог зарегистрировать WARP (лимиты регистрации с этого IP?)${NC}" >&2
+    return 1
+  }
+  local priv pub v4 v6 reserved cid
+  priv=$(_warp_toml_get "$tmp/wgcf-profile.conf" PrivateKey) || return 1
+  # В wgcf-profile.conf ключи лежат в [Interface]/[Peer], формат "Key = value".
+  [[ -n "$priv" ]] || priv=$(grep -m1 '^PrivateKey' "$tmp/wgcf-profile.conf" | cut -d= -f2- | tr -d ' ')
+  pub=$(grep -m1 '^PublicKey' "$tmp/wgcf-profile.conf" | cut -d= -f2- | tr -d ' ')
+  local addr_line
+  addr_line=$(grep -m1 '^Address' "$tmp/wgcf-profile.conf" | cut -d= -f2-)
+  v4=$(echo "$addr_line" | cut -d, -f1 | tr -d ' ')
+  v6=$(echo "$addr_line" | cut -d, -f2 | tr -d ' ')
+  [[ -n "$priv" && -n "$pub" && -n "$v4" ]] || {
+    echo -e "${RED}✗ wgcf вернул неполный профиль${NC}" >&2
+    return 1
+  }
+  # reserved: 3 байта из client_id. Если client_id недоступен — [0,0,0]
+  # (проверено: WARP с ним работает, но возможна нестабильность).
+  reserved='[0,0,0]'
+  local at did
+  at=$(_warp_toml_get "$tmp/wgcf-account.toml" access_token)
+  did=$(_warp_toml_get "$tmp/wgcf-account.toml" device_id)
+  if [[ -n "$at" && -n "$did" ]]; then
+    cid=$(curl -sS -m 20 -H "Authorization: Bearer $at" \
+      "https://api.cloudflareclient.com/v0i1909051800/reg/$did" 2>/dev/null \
+      | jq -r '.config.client_id // empty' 2>/dev/null) || true
+    if [[ -n "$cid" ]]; then
+      reserved=$(printf '%s' "$cid" | base64 -d 2>/dev/null | head -c 3 \
+        | od -An -tu1 | awk '{printf "[%d,%d,%d]", $1, $2, $3}')
+      [[ "$reserved" =~ ^\[[0-9]+,[0-9]+,[0-9]+\]$ ]] || reserved='[0,0,0]'
+    fi
+  fi
+  # Приватный ключ — через окружение, НЕ через --arg: аргументы процесса видны
+  # любому в /proc/<pid>/cmdline (0444), а окружение читает только владелец
+  # (0400). Тот же приём, что для остальных секретов проекта.
+  local endpoint
+  endpoint=$(_warp_resolve_endpoint) || endpoint="$WARP_DEFAULT_ENDPOINT"
+  XRAYEBATOR_WARP_KEY="$priv" XRAYEBATOR_WARP_PEER="$pub" \
+  jq -n --arg v4 "$v4" --arg v6 "$v6" --arg ep "$endpoint" \
+     --argjson reserved "$reserved" \
+     '{private_key:$ENV.XRAYEBATOR_WARP_KEY, peer_public_key:$ENV.XRAYEBATOR_WARP_PEER,
+       address:[$v4,$v6],
+       reserved:$reserved, mtu:1280, endpoint:$ep,
+       created:(now|todate)}' > "$WARP_STATE_FILE" || return 1
+  chmod 600 "$WARP_STATE_FILE"
+  chown root:root "$WARP_STATE_FILE" 2>/dev/null || true
+  return 0
+}
+
+warp_setup_command() {
+  if [[ -s "$WARP_STATE_FILE" && "${1:-}" != "--force" ]]; then
+    jq -cn '{ok:true, already:true}'; return 0
+  fi
+  warp_setup_workhorse || { jq -cn '{ok:false, error:"WARP registration failed"}'; return 1; }
+  jq -cn '{ok:true, registered:true}'
+}
+
+# Outbound для config.json. reserved обязателен: без него WARP не отвечает.
+_warp_outbound_json() {
+  [[ -s "$WARP_STATE_FILE" ]] || return 1
+  jq -c --arg tag "$WARP_TAG" '
+    {tag:$tag, protocol:"wireguard", settings:{
+      secretKey: .private_key,
+      address: .address,
+      peers: [{publicKey: .peer_public_key, endpoint: .endpoint,
+               allowedIPs:["0.0.0.0/0","::/0"]}],
+      reserved: .reserved,
+      mtu: (.mtu // 1280)}}' "$WARP_STATE_FILE"
+}
+
+# Режим: $1 = all | games-direct | off
+#   all          — весь трафик через WARP (максимальная скрытность, +30..40 мс)
+#   games-direct — игры (geosite:category-games) идут напрямую, остальное в WARP;
+#                  для игрока пинг не растёт, а адрес входа всё равно не светится
+#   off          — вернуть catch-all в direct
+# Fail-closed: при отсутствии WARP трафик уходит в blackhole, НИКОГДА в direct
+# (правило статьи: «Если все выходы недоступны — blackhole»).
+warp_mode_apply() {
+  local mode=${1:-all} ob rollback_config="" mode_file="$WARP_STATE_DIR/mode"
+  [[ -s "$WARP_STATE_FILE" ]] || { echo -e "${RED}✗ WARP не настроен: сначала warp-setup${NC}" >&2; return 1; }
+  case "$mode" in all|games-direct|off) ;; *) return 1 ;; esac
+  ob=$(_warp_outbound_json) || return 1
+  backup_config "warp_mode_$mode" rollback_config || return 1
+  if ! safe_jq_write --argjson ob "$ob" --arg mode "$mode" '
+      def catch_all:
+        (.type == "field" and (.network // "") == "tcp,udp"
+         and (.domain // null) == null and (.ip // null) == null and (.port // null) == null);
+      # Правило игр тоже принадлежит менеджеру: без этого повторный warp-mode
+      # добавлял его заново, и после трёх переключений в config.json лежало три
+      # одинаковых geosite:category-games (проверено на живом хосте).
+      def warp_game_rule:
+        ((.domain // []) | index("geosite:category-games")) != null;
+      def warp_managed_rule:
+        (catch_all or warp_game_rule);
+      .outbounds = ((.outbounds // []) | map(select(.tag != "warp-out" and .tag != "warp-games-direct"))) |
+      .outbounds += [
+        {tag:"warp-games-direct", protocol:"freedom"},
+        $ob
+      ] |
+      .routing.rules = [ (.routing.rules // [])[] | select(warp_managed_rule | not) ] |
+      .routing.rules += (
+        if $mode == "off" then
+          [{type:"field", network:"tcp,udp", outboundTag:"direct"}]
+        elif $mode == "games-direct" then
+          # Игры — напрямую (пинг не страдает), всё остальное — в WARP.
+          [{type:"field", domain:["geosite:category-games"], outboundTag:"warp-games-direct"},
+           {type:"field", network:"tcp,udp", outboundTag:"warp-out"}]
+        else
+          [{type:"field", network:"tcp,udp", outboundTag:"warp-out"}]
+        end)
+    ' "$CONFIG_FILE"; then
+    echo -e "${RED}✗ Не удалось применить режим WARP${NC}" >&2
+    return 1
+  fi
+  fix_xray_permissions
+  if safe_restart_xray "$rollback_config"; then
+    mkdir -p "$WARP_STATE_DIR"; printf '%s\n' "$mode" > "$mode_file"
+    chmod 750 "$WARP_STATE_DIR" 2>/dev/null
+    echo -e "${GREEN}✓ WARP включён: режим ${mode}${NC}" >&2
+    return 0
+  fi
+  return 1
+}
+
+warp_mode_command() {
+  local mode=${1:-}
+  case "$mode" in
+    all|games-direct|off) ;;
+    *) jq -cn --arg m "$mode" '{ok:false, error:("неизвестный режим: " + $m + " (all|games-direct|off)")}'; return 1 ;;
+  esac
+  if warp_mode_apply "$mode"; then
+    jq -cn --arg m "$mode" '{ok:true, mode:$m}'
+  else
+    jq -cn '{ok:false, error:"не удалось применить режим WARP"}'
+    return 1
+  fi
+}
+
+warp_status_command() {
+  local mode
+  mode=$(cat "$WARP_STATE_DIR/mode" 2>/dev/null || echo "off")
+  if [[ ! -s "$WARP_STATE_FILE" ]]; then
+    jq -cn '{ok:true, configured:false, mode:"off"}'
+    return 0
+  fi
+  # Эндпоинт берём из состояния: при регистрации он пиннится до литерала,
+  # если резолвер отдаёт только AAAA (см. _warp_resolve_endpoint).
+  local endpoint
+  endpoint=$(jq -r '.endpoint // empty' "$WARP_STATE_FILE" 2>/dev/null) || endpoint=""
+  [[ -n "$endpoint" ]] || endpoint="$WARP_DEFAULT_ENDPOINT"
+  jq -cn --arg mode "$mode" --arg ep "$endpoint" \
+    --argjson installed "$(jq -r 'if (.outbounds // []) | map(select(.tag == "warp-out")) | length > 0 then "true" else "false" end' "$CONFIG_FILE" 2>/dev/null || echo false)" \
+    '{ok:true, configured:true, mode:$mode, applied:$installed,
+      mtu:1280, endpoint:$ep}'
+}
+
+# --- CLI каскада ----------------------------------------------------------------
+# Каскад существовал только в интерактивном меню, хотя WARP — тот же по смыслу
+# «выходной маршрут» — имеет полноценный CLI и карточку в GUI. Эти обёртки
+# дают каскаду тот же контракт: только JSON в stdout, прогресс в stderr.
+cascade_status_command() {
+  local upstream_file transport
+  upstream_file=$(_cascade_config_file)
+  if [[ ! -f "$upstream_file" ]]; then
+    jq -cn --argjson active "$(_cascade_enabled && echo true || echo false)" \
+      '{ok:true, configured:false, enabled:$active,
+        upstream:null, transport:null, sni:null, address:null, port:null}'
+    return 0
+  fi
+  transport=$(jq -r '.transport // "tcp"' "$upstream_file" 2>/dev/null) || transport="tcp"
+  jq -cn \
+    --argjson active "$(_cascade_enabled && echo true || echo false)" \
+    --arg address "$(jq -r '.address // empty' "$upstream_file" 2>/dev/null)" \
+    --argjson port "$(jq -r '.port // 0' "$upstream_file" 2>/dev/null)" \
+    --arg transport "$transport" \
+    --arg sni "$(jq -r '.sni // empty' "$upstream_file" 2>/dev/null)" \
+    '{ok:true, configured:true, enabled:$active,
+      address:$address, port:$port, transport:$transport, sni:$sni}'
+}
+
+# Принимает либо --uri (готовая vless:// ссылка), либо --file с JSON, который
+# уже прошёл _cascade_parse_vless_uri. Валидация та же, что у меню: файл
+# кандидата проверяется _cascade_validate_upstream_file, при отказе прежний
+# upstream остаётся нетронутым.
+cascade_upstream_command() {
+  local uri="" file="" candidate previous upstream_file
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --uri) uri=${2:-}; shift 2 ;;
+      --file) file=${2:-}; shift 2 ;;
+      *) jq -cn '{ok:false, error:"использование: cascade upstream (--uri VLESS | --file JSON)"}'; return 1 ;;
+    esac
+  done
+  if [[ -z "$uri" && -z "$file" ]]; then
+    jq -cn '{ok:false, error:"нужен --uri или --file"}'
+    return 1
+  fi
+  if [[ -n "$uri" && -n "$file" ]]; then
+    jq -cn '{ok:false, error:"укажите только один источник: --uri или --file"}'
+    return 1
+  fi
+
+  _cascade_ensure_dir || { jq -cn '{ok:false, error:"не удалось создать каталог upstreams"}'; return 1; }
+  upstream_file=$(_cascade_config_file)
+  candidate=$(mktemp /tmp/xrayebator-cascade.XXXXXX) || return 1
+  previous=$(mktemp /tmp/xrayebator-cascade-prev.XXXXXX) || { rm -f "$candidate"; return 1; }
+  if [[ -f "$upstream_file" ]]; then cp "$upstream_file" "$previous"; else : > "$previous"; fi
+
+  local rc=0
+  if [[ -n "$uri" ]]; then
+    _cascade_parse_vless_uri "$uri" > "$candidate" 2>/dev/null || rc=1
+  else
+    [[ -f "$file" && ! -L "$file" ]] || { rm -f "$candidate" "$previous"; jq -cn '{ok:false, error:"файл не найден"}'; return 1; }
+    cp "$file" "$candidate" || rc=1
+  fi
+  if [[ "$rc" != 0 ]]; then
+    rm -f "$candidate" "$previous"
+    jq -cn '{ok:false, error:"не удалось разобрать upstream"}'
+    return 1
+  fi
+  if ! _cascade_validate_upstream_file "$candidate" 2>/dev/null; then
+    rm -f "$candidate" "$previous"
+    jq -cn '{ok:false, error:"upstream не прошёл валидацию"}'
+    return 1
+  fi
+
+  local had_active=false
+  [[ -f "$CASCADE_ACTIVE_FILE" ]] && had_active=true
+  cp "$candidate" "$upstream_file" && chmod 600 "$upstream_file"
+  rm -f "$candidate"
+
+  # Если каскад был включён — переприменяем на новый upstream, чтобы ссылки не
+  # разъехались с маршрутизацией. Иначе просто сохраняем параметры.
+  if [[ "$had_active" == true ]]; then
+    if ! _cascade_apply_current_upstream "cascade_upstream_change" >&2 2>&1; then
+      cp "$previous" "$upstream_file" 2>/dev/null
+      rm -f "$previous"
+      jq -cn '{ok:false, error:"новый upstream не применился, прежний восстановлен"}'
+      return 1
+    fi
+  fi
+  rm -f "$previous"
+  cascade_status_command
+}
+
+cascade_on_command() {
+  if ! _cascade_apply_current_upstream "cascade_enable" >&2 2>&1; then
+    jq -cn '{ok:false, error:"не удалось включить каскад"}'
+    return 1
+  fi
+  cascade_status_command
+}
+
+# Отключение: catch-all возвращается в direct, а не в другой выход. Так же
+# поступает warp-mode off — оба режима не оставляют сервер без маршрута.
+cascade_off_command() {
+  local rollback_config=""
+  backup_config "cascade_disable" rollback_config >&2 || {
+    jq -cn '{ok:false, error:"не удалось сделать бэкап"}'; return 1; }
+  if ! safe_jq_write '
+      def catch_all:
+        (.type == "field" and (.network // "") == "tcp,udp"
+         and (.domain // null) == null and (.ip // null) == null and (.port // null) == null);
+      # Предикат по объекту: в select(...) приходит элемент, а не его тег.
+      def is_cascade_obj:
+        ((.tag // "") == "cascade-upstream" or (.tag // "") == "cascade-fragment"
+         or (.outboundTag // "") == "cascade-upstream"
+         or (.outboundTag // "") == "cascade-fragment");
+      .outbounds = ((.outbounds // []) | map(select(is_cascade_obj | not))) |
+      .routing.rules = [ (.routing.rules // [])[] | select(is_cascade_obj | not) ] |
+      # catch-all принадлежит менеджеру. on его удаляет, поэтому off обязан
+      # вернуть новый, иначе сервер остаётся без маршрута по умолчанию
+      # (живой прогон: после off в списке оставался только upstream-direct).
+      (if any(.routing.rules[]?; catch_all) then
+         (.routing.rules[]? | select(catch_all) | .outboundTag) = "direct"
+       else
+         .routing.rules += [{"type":"field","network":"tcp,udp","outboundTag":"direct"}]
+       end)
+    ' "$CONFIG_FILE" >&2 2>&1; then
+    jq -cn '{ok:false, error:"не удалось изменить конфиг"}'
+    return 1
+  fi
+  fix_xray_permissions
+  if ! safe_restart_xray "$rollback_config" >&2 2>&1; then
+    jq -cn '{ok:false, error:"Xray не принял конфиг"}'
+    return 1
+  fi
+  rm -f "$CASCADE_ACTIVE_FILE" 2>/dev/null
+  cascade_status_command
+}
+
+# Диспетчер: xrayebator cascade <status|on|off|upstream ...>
+cascade_command() {
+  local sub=${1:-status}
+  shift 2>/dev/null || true
+  case "$sub" in
+    status) cascade_status_command ;;
+    on) cascade_on_command ;;
+    off) cascade_off_command ;;
+    upstream) cascade_upstream_command "$@" ;;
+    *)
+      jq -cn --arg s "$sub" '{ok:false, error:("неизвестная подкоманда: " + $s + " (status|on|off|upstream)")}'
+      return 1
+      ;;
+  esac
+}
+
 disable_cascade_mode() {
   echo -e "${YELLOW}Отключить каскад и вернуть default route в direct? (y/N): ${NC}"
   local confirm
@@ -7403,14 +8193,34 @@ _selfsteal_write_template() {
   mkdir -p "$root_dir"
   chmod 755 "$root_dir"
 
+  # Фиксированная заглушка — сама по себе сигнатура: активное зондирование
+  # сравнивает ответ с шаблоном, и одинаковый текст на разных серверах
+  # выдаёт общий генератор. Поэтому для каждого шаблона берём случайные
+  # заголовок и подпись из набора, а также случайный язык документа.
+  # Наборы намеренно нейтральные: это обычные служебные страницы.
+  local stamp lang title_text body_text
+  stamp=$(printf '%s' "${domain}${RANDOM}${RANDOM}" | sha256sum | cut -c1-8)
+  case $((RANDOM % 3)) in
+    0) lang="en" ;;
+    1) lang="de" ;;
+    *) lang="" ;;
+  esac
+
   case "$template" in
     simple)
+      case $((RANDOM % 4)) in
+        0) title_text="Service endpoint"; body_text="Service is available. Request accepted." ;;
+        1) title_text="Status"; body_text="This endpoint is operational." ;;
+        2) title_text="Document root"; body_text="Nothing to serve here yet." ;;
+        *) title_text="Maintenance"; body_text="Scheduled window. Please retry later." ;;
+      esac
       cat > "$root_dir/index.html" <<EOF
 <!doctype html>
-<html lang="ru">
+<html${lang:+ lang="$lang"}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="generator" content="${stamp}">
   <title>${domain}</title>
   <style>
     :root { color-scheme: light; --ink:#17211f; --muted:#66736f; --line:#d7dfdc; --paper:#f7faf8; --accent:#2f7d5b; }
@@ -7424,9 +8234,9 @@ _selfsteal_write_template() {
 </head>
 <body>
   <main>
-    <div class="mark">service endpoint</div>
+    <div class="mark">${title_text}</div>
     <h1>${domain}</h1>
-    <p>Service is available. Request accepted.</p>
+    <p>${body_text}</p>
   </main>
 </body>
 </html>
@@ -7435,10 +8245,11 @@ EOF
     sni)
       cat > "$root_dir/index.html" <<EOF
 <!doctype html>
-<html lang="ru">
+<html${lang:+ lang="$lang"}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="generator" content="${stamp}">
   <title>${domain}</title>
   <style>
     :root { --bg:#101413; --panel:#dbe7df; --ink:#101413; --dim:#5b6862; --hot:#d7ff71; }
@@ -7466,7 +8277,7 @@ EOF
     nothing)
       cat > "$root_dir/index.html" <<EOF
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${domain}</title></head><body>ok</body></html>
+<html${lang:+ lang="$lang"}><head><meta charset="utf-8"><meta name="generator" content="${stamp}"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${domain}</title></head><body>ok</body></html>
 EOF
       ;;
     *)
@@ -7707,10 +8518,9 @@ _selfsteal_ensure_443_inbound() {
   local short_id
   short_id=$(openssl rand -hex 4)
   local inbound
-  inbound=$(jq -n \
+  inbound=$(XRAYEBATOR_JQ_SECRET="$PRIVATE_KEY" jq -n \
     --arg domain "$domain" \
     --arg dest "$SELFSTEAL_DEST" \
-    --arg private_key "$PRIVATE_KEY" \
     --arg short_id "$short_id" \
     '{
       listen:"0.0.0.0",
@@ -7725,7 +8535,7 @@ _selfsteal_ensure_443_inbound() {
           dest:$dest,
           xver:0,
           serverNames:[$domain],
-          privateKey:$private_key,
+          privateKey:$ENV.XRAYEBATOR_JQ_SECRET,
           shortIds:[$short_id]
         }
       },
@@ -7733,7 +8543,7 @@ _selfsteal_ensure_443_inbound() {
       tag:"inbound-443"
     }')
 
-  safe_jq_write --argjson inbound "$inbound" '.inbounds += [$inbound]' "$CONFIG_FILE"
+  XRAYEBATOR_JQ_SECRET="$inbound" safe_jq_write '.inbounds += [($ENV.XRAYEBATOR_JQ_SECRET | fromjson)]' "$CONFIG_FILE"
 }
 
 _selfsteal_apply_to_reality_inbounds() {
@@ -8050,7 +8860,7 @@ probe_test_command() {
 # xrayebator на каждый HTTP-request — лишние сетевые вызовы под xray:xray неприемлемы).
 # В source-режиме SERVER_IP инициализируется пустым; pure-функции берут публичный
 # адрес из HAPP markers, а get_server_ip() используют только как fallback.
-if [[ "$XRAYEBATOR_SOURCED" -eq 0 ]]; then
+if [[ "$XRAYEBATOR_SOURCED" -eq 0 && "${1:-}" != "private-cascade" ]]; then
   SERVER_IP=$(get_server_ip)
 else
   SERVER_IP=""
@@ -12579,7 +13389,7 @@ XHTTPEOF
       ;;
   esac
 
-  if ! safe_jq_write ".inbounds += [$inbound]" "$CONFIG_FILE"; then
+  if ! XRAYEBATOR_JQ_SECRET="$inbound" safe_jq_write '.inbounds += [($ENV.XRAYEBATOR_JQ_SECRET | fromjson)]' "$CONFIG_FILE"; then
     echo -e "${RED}  ✗ Не удалось создать inbound в конфиге${NC}"
     return 1
   fi
@@ -15178,6 +15988,18 @@ inspect_command() {
     geo_country=$(_geo_country_name)
     geo_city=$(_geo_city)
     flag=$(_geo_flag_emoji "$(_geo_country_code)")
+  else
+    # Маркера нет (сервер ставился install.sh или профили создавались клиентскими
+    # командами, а не quickstart). Спрашиваем API напрямую: _geo_lookup_pure только
+    # читает сеть и НЕ пишет файл, поэтому read-only контракт inspect не нарушается.
+    local _geo_line _gc _gn _gcity
+    _geo_line=$(_geo_lookup_pure "") || true
+    if [[ -n "$_geo_line" ]]; then
+      _gc="${_geo_line%%|*}"; _geo_line="${_geo_line#*|}"
+      _gn="${_geo_line%%|*}"; _gcity="${_geo_line#*|}"
+      geo_country="$_gn"; geo_city="$_gcity"
+      flag=$(_geo_flag_emoji "$_gc")
+    fi
   fi
 
   # Мультибэкенд: сводка реестра. STRICT read-only: inspect ничего не создаёт —
@@ -16100,7 +16922,7 @@ profiles_command() {
 
     # Мультибэкенд: аддитивный объект .backends профиля (гранты hysteria2/awg).
     local backends
-    backends=$(jq -c '.backends // {}' "$file" 2>/dev/null)
+    backends=$(jq -c '(.backends // {}) | del(.hysteria2.password)' "$file" 2>/dev/null)
     [[ -n "$backends" ]] || backends="{}"
 
     local sub_url="" sub_url_clash="" sub_url_singbox=""
@@ -16145,7 +16967,7 @@ profiles_command() {
   return 0
 }
 
-# xrayebator profile-create --name NAME [--transport T] [--port P] [--count N]
+# xrayebator profile-create --name NAME [--transport T] [--port P] [--count N] [--without-pq]
 #   T: tcp|tcp-utls|tcp-xudp|tcp-mux|grpc|xhttp (по умолчанию xhttp)
 #   N: количество копий (по умолчанию 1); имена: name, name-2, name-3, ...
 # При N>1 каждый профиль получает отдельный случайный порт (или заданный --port).
@@ -16154,7 +16976,7 @@ profile_create_command() {
   export DEBIAN_FRONTEND=noninteractive
   export XRAYEBATOR_NONINTERACTIVE=1
 
-  local name="" transport="xhttp" port="" count=1 expire_raw=""
+  local name="" transport="xhttp" port="" count=1 expire_raw="" pq_enabled=true
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --name) name="$2"; shift 2 ;;
@@ -16162,6 +16984,7 @@ profile_create_command() {
       --port) port="$2"; shift 2 ;;
       --count) count="$2"; shift 2 ;;
       --expire) expire_raw="$2"; shift 2 ;;
+      --without-pq) pq_enabled=false; shift ;;
       *) shift ;;
     esac
   done
@@ -16177,6 +17000,10 @@ profile_create_command() {
       return 1
       ;;
   esac
+  if [[ "$pq_enabled" == "false" && "$transport" != "xhttp" ]]; then
+    echo '{"ok":false,"error":"--without-pq допустим только для транспорта xhttp"}'
+    return 1
+  fi
   if ! [[ "$count" =~ ^[0-9]+$ ]] || [[ "$count" -lt 1 ]] || [[ "$count" -gt 50 ]]; then
     echo '{"ok":false,"error":"Некорректное количество (1-50)"}'
     return 1
@@ -16235,7 +17062,7 @@ profile_create_command() {
       errors+=("$pname: уже существует")
       continue
     fi
-    if _profile_cli_create_one "$pname" "$transport" "$port" "$results_file" "$expire_value"; then
+    if _profile_cli_create_one "$pname" "$transport" "$port" "$results_file" "$expire_value" "$pq_enabled"; then
       created_names+=("$pname")
     else
       errors+=("$pname: не удалось создать")
@@ -16255,9 +17082,10 @@ profile_create_command() {
 
 # Один профиль: файл JSON + inbound + safe_restart_xray. Возвращает 0/1.
 # $5 — expire (epoch-секунды, 0 = бессрочный).
+# $6 — PQ для XHTTP (по умолчанию true).
 _profile_cli_create_one() {
-  local pname="$1" transport="$2" fixed_port="${3:-}" results_file="${4:-}" expire_value="${5:-0}"
-  local uuid sub_token grpc_service_name xhttp_path port default_sni
+  local pname="$1" transport="$2" fixed_port="${3:-}" results_file="${4:-}" expire_value="${5:-0}" pq_enabled="${6:-true}"
+  local uuid sub_token grpc_service_name="" xhttp_path="" port default_sni
   uuid=$(uuidgen)
   sub_token=$(openssl rand -hex 16)
   if [[ ! "$sub_token" =~ ^[a-f0-9]{32}$ ]]; then
@@ -16303,7 +17131,7 @@ _profile_cli_create_one() {
   elif [[ "$transport" == "xhttp" ]]; then
     jq_args+=(--arg xhttp_path "$xhttp_path")
     jq_expr+=', xhttp_path: $xhttp_path'
-    jq_args+=(--argjson schema_v 2 --argjson pq_enabled true)
+    jq_args+=(--argjson schema_v 2 --argjson pq_enabled "$pq_enabled")
     jq_expr+=', schema_version: $schema_v, pq_enabled: $pq_enabled'
   fi
   jq_expr+=', sub_token: $sub_token, created: $created'
@@ -16324,7 +17152,7 @@ _profile_cli_create_one() {
     return 1
   fi
 
-  if ! add_inbound "$uuid" "$transport" "$port" "$default_sni" "$fingerprint" "$grpc_service_name" "$xhttp_path"; then
+  if ! add_inbound "$uuid" "$transport" "$port" "$default_sni" "$fingerprint" "$grpc_service_name" "$xhttp_path" "$pq_enabled"; then
     rm -f "$PROFILES_DIR/$pname.json"
     echo -e "${RED}✗ Inbound не создан — профиль удалён${NC}" >&2
     return 1
@@ -20276,6 +21104,25 @@ if [[ "$XRAYEBATOR_SOURCED" -eq 0 ]]; then
       shift
       bypass_command "$@"
       ;;
+    private-cascade)
+      shift
+      private_cascade_command "$@"
+      ;;
+    cascade)
+      shift
+      cascade_command "$@"
+      ;;
+    warp-setup)
+      shift
+      warp_setup_command "$@"
+      ;;
+    warp-mode)
+      shift
+      warp_mode_command "${1:-}"
+      ;;
+    warp-status)
+      warp_status_command
+      ;;
     backend-status)
       _backend_status_json
       ;;
@@ -20342,8 +21189,8 @@ if [[ "$XRAYEBATOR_SOURCED" -eq 0 ]]; then
       echo -e "  ${CYAN}sudo xrayebator happ-setup${NC}       — создать/переиспользовать HAPP multi-route профиль"
       echo -e "  ${CYAN}sudo xrayebator probe-test${NC}       — проверить доступность SNI с VPS"
       echo -e "  ${CYAN}sudo xrayebator profiles${NC}          — JSON-список профилей"
-      echo -e "  ${CYAN}sudo xrayebator profile-create --name N [--transport T] [--port P] [--count N] [--expire 2006-12-31]${NC}"
-      echo -e "                               — создать профиль/семейство профилей (JSON)"
+      echo -e "  ${CYAN}sudo xrayebator profile-create --name N [--transport T] [--port P] [--count N] [--expire 2006-12-31] [--without-pq]${NC}"
+      echo -e "                               — создать профиль/семейство профилей (JSON); --without-pq: только XHTTP, encryption=none"
       echo -e "  ${CYAN}sudo xrayebator profile-delete --name N${NC} — удалить профиль (JSON)"
       echo -e "  ${CYAN}sudo xrayebator fp-change --name N [--route R] --fp FINGERPRINT${NC} — сменить fingerprint (JSON)"
       echo -e "  ${CYAN}sudo xrayebator profile-revoke --name N [--full]${NC} — новый sub_token; --full: и новый uuid, старые клиенты отваливаются (JSON)"
@@ -20370,6 +21217,13 @@ if [[ "$XRAYEBATOR_SOURCED" -eq 0 ]]; then
       echo -e "  ${CYAN}sudo xrayebator sni-change --name N [--route R] --sni S${NC} — сменить SNI (JSON; обновит все профили на порту)"
       echo -e "  ${CYAN}sudo xrayebator port-change --name N [--route R] --port P|random${NC} — сменить порт (JSON; reconnect клиентов)"
       echo -e "  ${CYAN}sudo xrayebator bypass list${NC} — список доменов в обходе (JSON)"
+      echo -e "  ${CYAN}sudo xrayebator private-cascade render --policy-file F --upstream-file U --output O.json${NC} — отдельный конфиг каскада"
+      echo -e "  ${CYAN}sudo xrayebator warp-setup${NC} — зарегистрировать Cloudflare WARP как выходной адрес (JSON)"
+      echo -e "  ${CYAN}sudo xrayebator warp-mode all|games-direct|off${NC} — весь трафик через WARP / игры напрямую (JSON)"
+      echo -e "  ${CYAN}sudo xrayebator warp-status${NC} — состояние WARP (JSON)"
+      echo -e "  ${CYAN}sudo xrayebator cascade status${NC} — состояние каскада (JSON)"
+      echo -e "  ${CYAN}sudo xrayebator cascade upstream --uri VLESS|--file JSON${NC} — задать зарубежный выход (JSON)"
+      echo -e "  ${CYAN}sudo xrayebator cascade on|off${NC} — включить/выключить каскад (JSON)"
       echo -e "  ${CYAN}sudo xrayebator bypass add --domain D${NC} — добавить домен в обход (JSON)"
       echo -e "  ${CYAN}sudo xrayebator bypass remove --domain D${NC} — убрать домен из обхода (JSON)"
       echo -e "  ${CYAN}sudo xrayebator bypass reset${NC} — сбросить все bypass-правила (JSON)"
