@@ -2,6 +2,52 @@
 
 User-facing Xrayebator changes. The server manager and Electron application are published from the canonical `howdeploy/Xrayebator` repository.
 
+## [0.7.5-beta.3] - 2026-12-04
+
+Third beta of the 0.7.5 line. The transport work from beta.2 held up in the field: four people ran it
+for a week and none of their servers were blocked. This release adds the XHTTP hardening and the
+masking-page variation that came out of reviewing another implementation, and records what the field
+week covered.
+
+**Still a beta.** It behaves like a stable build on the setups we tested, but the sample is small and
+the observation window is one week. If you need a proven build, stay on 0.7.3.
+
+### Field week
+
+Four operators ran the previous beta for seven days without a single block:
+
+- region: Moscow and Moscow oblast;
+- clients: desktop only, phones were deliberately not used;
+- servers: the same class as before, deliberately weak - 1 vCPU, 1 GB RAM, 15 GB disk each;
+- transports in use: the full set from quickstart, including the PQ route.
+
+That is a useful signal but not a guarantee: one week, one region, one client type. Phone clients
+behave differently, and a longer window would say more. Reports from other regions, carriers and
+client apps are the most valuable thing you can send.
+
+### Added
+
+- `scMaxBufferedPosts` and `scStreamUpServerSecs` are now written explicitly into the XHTTP `extra`
+  block. Left at the core defaults they form a recognisable timing profile - a short stream-up window
+  stands out against ordinary HTTP traffic.
+
+### Fixed
+
+- The `xmux` block carried `cMaxLifetimeMs`, which does not exist in the Xray core:
+  `json:"cMaxLifetimeMs"` appears zero times in the 26.11.9 binary while the other XMUX keys appear
+  three times each. Unknown keys inside `extra` are silently ignored because the block is parsed as a
+  raw message, so the config stayed valid and the option simply did nothing. Replaced with
+  `hMaxRequestTimes` and `hMaxReusableSecs`, which the core understands.
+
+### Changed
+
+- The self-steal masking page is no longer identical between servers. A fixed stub is itself a
+  signature: active probing only has to compare the answer against a known text. Each render now picks
+  a heading and a caption from a set of neutral service phrases, sets a random document language, and
+  writes a random fingerprint into `<meta name="generator">`.
+- Documentation gained an `XHTTP tuning` section describing the `extra` block, why the buffering keys
+  are explicit, and the `cMaxLifetimeMs` history.
+
 ## [0.7.5-beta.2] - 2026-12-03
 
 Second beta of the 0.7.5 line, and the one we are actively stress-testing on live servers. This cycle
