@@ -19,7 +19,9 @@ Four operators ran the previous beta for seven days without a single block:
 - region: Moscow and Moscow oblast;
 - clients: desktop only, phones were deliberately not used;
 - servers: the same class as before, deliberately weak - 1 vCPU, 1 GB RAM, 15 GB disk each;
-- transports in use: the full set from quickstart, including the PQ route.
+- transports in use: the full set from quickstart, including the PQ route;
+- egress: Cloudflare WARP. The cascade with a second node was not used in this run - the tested mode
+  is the one that needs no second server.
 
 That is a useful signal but not a guarantee: one week, one region, one client type. Phone clients
 behave differently, and a longer window would say more. Reports from other regions, carriers and
