@@ -967,17 +967,17 @@ if ! cat > "$config_tmp" << EOF
       },
       {
         "type": "field",
-        "ip": ["geoip:private"],
-        "outboundTag": "block"
-      },
-      {
-        "type": "field",
         "domain": ["geosite:category-ads-all"],
         "outboundTag": "block"
       },
       {
         "type": "field",
         "protocol": ["bittorrent"],
+        "outboundTag": "block"
+      },
+      {
+        "type": "field",
+        "ip": ["geoip:private"],
         "outboundTag": "block"
       },
       {
