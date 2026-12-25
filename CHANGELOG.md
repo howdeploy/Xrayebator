@@ -2,6 +2,35 @@
 
 User-facing Xrayebator changes. The server manager and Electron application are published from the canonical `howdeploy/Xrayebator` repository.
 
+## [0.7.5-beta.4] - 2026-12-25
+
+Fourth beta of the 0.7.5 line. A clean install with the current Xray core could not run `channel-test`
+at all, and this cycle fixes that together with an update-script regression that replaced an
+operator's DNS choice and two test leaks that altered live backend configs. **Still a beta: if you
+need a proven build, stay on 0.7.3.**
+
+### Fixed
+
+- `channel-test` and the cascade outbound used the nested VLESS `settings.vnext` shape, which Xray
+  `26.12.22` removed: every route failed to build on a fresh install (`0/7`, `000` at 0 ms) and the
+  cascade outbound would not load. Both now use the flat `settings` shape (`address`, `port`, `id`,
+  `flow`, `encryption` directly in `settings`), which every core from `25.10.15` through `26.12.22`
+  accepts. The previously configured cascade upstream address is still read from either shape.
+- `update.sh` rewrote `.dns.servers` to DoH Local on every run unless the first server was
+  `127.0.0.1`, `https+local://*` or `dns.adguard-dns.com`. It now keeps an operator-chosen DNS
+  (IPv4/IPv6 UDP resolvers, a hostname, a server object, `udp://`, `udp+local://`, `tcp://`,
+  `tcp+local://`, `quic+local://`, `h2c://`, `h2c+local://`, `fakedns`, `fakedns+others`), including
+  upper-case spellings and hostnames with `_`; empty DNS, bare `localhost` and the legacy `https://`
+  scheme still migrate to DoH Local. Contributed as PR #40.
+- Two CLI tests (`test-profile-revoke-expire-cli.sh`, `test-traffic-limit-cli.sh`) did not isolate
+  `BACKENDS_ROOT`, so their profile lifecycle calls regenerated the live AWG and Hysteria 2 backend
+  configs from a temporary profile directory: AWG `[Peer]` sections and the Hysteria `userpass` map
+  disappeared after a full-suite run. Both now set `BACKENDS_ROOT` to their temporary directory.
+
+### Changed
+
+- Documentation: the test counter is 53 and the new scripts are listed.
+
 ## [0.7.5-beta.3] - 2026-12-04
 
 Third beta of the 0.7.5 line. The transport work from beta.2 held up in the field: four people ran it
