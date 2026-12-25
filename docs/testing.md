@@ -38,7 +38,7 @@ promise that installer and updater paths behave identically.
 
 ## Validation suite
 
-`validation/` contains exactly 51 Bash scripts. Run every `validation/test-*.sh`; the current set is:
+`validation/` contains exactly 53 Bash scripts. Run every `validation/test-*.sh`; the current set is:
 
 | Script | What it checks |
 |---|---|
@@ -56,6 +56,7 @@ promise that installer and updater paths behave identically.
 | `test-certbot-snap-ip.sh` | Certbot for IP certificates: a single `_ensure_certbot_ip_tls` implementation (quickstart keeps no `snap install` of its own), waiting for snapd readiness (`snap wait system seed.loaded`), a retried install, the result verified by the binary's actual flags, snap output going to a log instead of stdout; functionally, `_certbot_supports_ip_address` tells certbot 5.4+ apart from the apt build and from a binary without `--preferred-profile` |
 | `test-profile-revoke-expire-cli.sh` | Subscription revoke (token-only and uuid rotation, foreign clients on shared ports survive) and profile expiry (disable/enable, rebuild without a snapshot, idempotent `expire-check`) |
 | `test-cascade-routing.sh` | Cascade routing configuration |
+| `test-cascade-cli.sh` | Cascade CLI: JSON contract of status/upstream/on/off, validation before replacing an upstream, catch-all ownership on disable and idempotent re-apply |
 | `test-private-cascade-udp.sh` | Local UDP helper: authenticated framing, destination isolation, replies, cleanup and resource limits using a Python standard-library fixture |
 | `test-profile-create-without-pq.sh` | Legacy XHTTP creation and URI export, unchanged PQ default, incompatible ports and backend lifecycle events |
 | `test-cascade-upstream-import.sh` | Cascade upstream import from a VLESS link |
@@ -91,6 +92,7 @@ promise that installer and updater paths behave identically.
 | `test-transaction-safety.sh` | Transactional safety of configuration operations |
 | `test-update-branch-pinning.sh` | `xrayebator update <branch>` pins `.current_branch` so later GUI updates keep the branch |
 | `test-update-xray-core-sync.sh` | Synchronisation between the core-update implementations |
+| `test-update-preserve-custom-dns.sh` | update.sh keeps an operator-chosen DNS server (UDP IPv4/IPv6, hostname, supported Xray schemes, server object) and still migrates empty/legacy DNS |
 | `test-vless-url-generation.sh` | VLESS link generation |
 | `test-xhttp-route-path-repair.sh` | XHTTP route-path repair during migration |
 
@@ -255,7 +257,7 @@ The workflows have separate responsibilities:
 
 - `.github/workflows/ci-linux.yml` is the Bash core gate on `ubuntu-24.04`: it installs `jq`,
   `uuid-runtime` and `ripgrep`, runs all four Bash syntax checks, then runs every
-  `validation/test-*.sh` script (currently 51).
+  `validation/test-*.sh` script (currently 53).
 - `.github/workflows/release.yml` is the active Electron release path for `v*` tags or manual runs.
   A `preflight` job first checks that the release notes file `docs/releases/<tag>.en.md` exists and
   that the `AP3X0` repository secret (if set) can actually create releases — it probes with a draft

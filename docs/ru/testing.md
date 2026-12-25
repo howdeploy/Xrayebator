@@ -38,7 +38,7 @@ Linux-машину. Проверки lifecycle должны также убеж�
 
 ## Что покрывают тесты
 
-В `validation/` ровно 51 Bash-скрипт. Запускайте каждый `validation/test-*.sh`; текущий набор:
+В `validation/` ровно 53 Bash-скрипта. Запускайте каждый `validation/test-*.sh`; текущий набор:
 
 | Тест | Что проверяет |
 |---|---|
@@ -56,6 +56,7 @@ Linux-машину. Проверки lifecycle должны также убеж�
 | `test-certbot-snap-ip.sh` | Certbot для IP-сертификатов: единственная реализация `_ensure_certbot_ip_tls` (в quickstart нет своего `snap install`), ожидание готовности snapd (`snap wait system seed.loaded`), повтор установки, проверка результата по фактическим флагам бинарника, вывод snap в лог вместо stdout; функционально — `_certbot_supports_ip_address` отличает certbot 5.4+ от apt-версии и от бинарника без `--preferred-profile` |
 | `test-profile-revoke-expire-cli.sh` | CLI `profile-revoke` (только токен / ротация uuid с сохранением чужих клиентов на общем порту) и сроки профилей (отключение, возврат из снимка, rebuild без снимка, идемпотентный `expire-check`) |
 | `test-cascade-routing.sh` | Cascade routing |
+| `test-cascade-cli.sh` | CLI каскада: JSON-контракт status/upstream/on/off, валидация до замены upstream-ноды, возврат catch-all при отключении и идемпотентное переприменение |
 | `test-private-cascade-udp.sh` | Локальный UDP-обработчик: аутентификация, границы кадров, разделение назначений, ответы, освобождение ресурсов и лимиты на стенде стандартной библиотеки Python |
 | `test-profile-create-without-pq.sh` | Создание и экспорт legacy XHTTP, обычный режим PQ, несовместимые порты и события бэкендов |
 | `test-cascade-upstream-import.sh` | Импорт upstream каскада из ссылки VLESS |
@@ -91,6 +92,7 @@ Linux-машину. Проверки lifecycle должны также убеж�
 | `test-transaction-safety.sh` | Транзакционную безопасность операций с конфигом |
 | `test-update-branch-pinning.sh` | `update <branch>` закрепляет ветку в `.current_branch`; GUI-обновление не откатывает сервер на другую ветку |
 | `test-update-xray-core-sync.sh` | Синхронность обновления Xray-core |
+| `test-update-preserve-custom-dns.sh` | update.sh сохраняет выбранный оператором DNS (UDP IPv4/IPv6, hostname, поддерживаемые схемы Xray, объект сервера) и по-прежнему мигрирует пустой/legacy DNS |
 | `test-vless-url-generation.sh` | Генерацию ссылок `vless://` |
 | `test-xhttp-route-path-repair.sh` | Починку путей XHTTP-маршрутов при миграции |
 
@@ -256,7 +258,7 @@ npm run build
 
 - `.github/workflows/ci-linux.yml` — гейт Bash-ядра на `ubuntu-24.04`: ставит `jq`, `uuid-runtime`
   и `ripgrep`, прогоняет все четыре проверки синтаксиса Bash, затем запускает каждый
-  `validation/test-*.sh` (сейчас их 51).
+  `validation/test-*.sh` (сейчас их 53).
 - `.github/workflows/release.yml` — активный путь релиза Electron для тегов `v*` и ручных запусков.
   Сначала job `preflight` проверяет, что файл релизных заметок `docs/releases/<tag>.en.md` существует
   и что секрет репозитория `AP3X0` (если задан) действительно может создавать релизы — проверка идёт
