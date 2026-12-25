@@ -41,12 +41,13 @@ tcp_record='{"protocol":"vless","name":"tcp-vision","server":"203.0.113.10","por
 cfg=$(_channel_client_config_pure "$tcp_record" 12080) || fail "конфиг для tcp не собрался"
 jq -e '.inbounds[0].port == 12080 and .inbounds[0].protocol == "socks"' <<<"$cfg" >/dev/null \
   || fail "нет SOCKS-инбаунда на заданном порту"
-jq -e '.outbounds[0].protocol == "vless" and .outbounds[0].settings.vnext[0].address == "203.0.113.10"
-  and .outbounds[0].settings.vnext[0].port == 30690' <<<"$cfg" >/dev/null \
+jq -e '.outbounds[0].protocol == "vless" and .outbounds[0].settings.address == "203.0.113.10"
+  and .outbounds[0].settings.port == 30690
+  and (.outbounds[0].settings | has("vnext") | not)' <<<"$cfg" >/dev/null \
   || fail "неверный vless-выход"
-jq -e '.outbounds[0].settings.vnext[0].users[0].id == "11111111-2222-3333-4444-555555555555"
-  and .outbounds[0].settings.vnext[0].users[0].flow == "xtls-rprx-vision"
-  and .outbounds[0].settings.vnext[0].users[0].encryption == "none"' <<<"$cfg" >/dev/null \
+jq -e '.outbounds[0].settings.id == "11111111-2222-3333-4444-555555555555"
+  and .outbounds[0].settings.flow == "xtls-rprx-vision"
+  and .outbounds[0].settings.encryption == "none"' <<<"$cfg" >/dev/null \
   || fail "неверный user (id/flow/encryption)"
 jq -e '.outbounds[0].streamSettings.network == "tcp"
   and .outbounds[0].streamSettings.security == "reality"
@@ -64,7 +65,7 @@ grpc_record='{"protocol":"vless","name":"grpc","server":"203.0.113.10","port":31
 cfg=$(_channel_client_config_pure "$grpc_record" 12081) || fail "конфиг для grpc не собрался"
 jq -e '.outbounds[0].streamSettings.network == "grpc"
   and .outbounds[0].streamSettings.grpcSettings.serviceName == "grpc-abcd1234"
-  and (.outbounds[0].settings.vnext[0].users[0] | has("flow") | not)' <<<"$cfg" >/dev/null \
+  and (.outbounds[0].settings | has("flow") | not)' <<<"$cfg" >/dev/null \
   || fail "grpc: неверный serviceName или лишний flow"
 
 xhttp_record='{"protocol":"vless","name":"xhttp-legacy","server":"203.0.113.10","port":30024,
@@ -86,13 +87,13 @@ pq_record='{"protocol":"vless","name":"tcp-pq","server":"203.0.113.10","port":32
  "path":"","host":"","service":"","mode":"","packet_encoding":"",
  "encryption":"mlkem768x25519plus.native.600s.AAAA"}'
 cfg=$(_channel_client_config_pure "$pq_record" 12083) || fail "конфиг для PQ не собрался"
-jq -e '.outbounds[0].settings.vnext[0].users[0].encryption == "mlkem768x25519plus.native.600s.AAAA"' \
+jq -e '.outbounds[0].settings.encryption == "mlkem768x25519plus.native.600s.AAAA"' \
   <<<"$cfg" >/dev/null || fail "PQ: encryption не передан клиенту"
 
 # ─── 5. Пустая запись (нет данных ссылки) не роняет сборку ───
 cfg=$(_channel_client_config_pure '{"server":"h","port":1,"uuid":"u","network":"tcp","security":"none","sni":"","fp":"","pbk":"","sid":"","flow":"","path":"","host":"","service":"","mode":"","packet_encoding":"","encryption":""}' 12084) \
   || fail "конфиг для записи без Reality не собрался"
-jq -e '.outbounds[0].settings.vnext[0].users[0].encryption == "none"
+jq -e '.outbounds[0].settings.encryption == "none"
   and (.outbounds[0].streamSettings | has("realitySettings") | not)' <<<"$cfg" >/dev/null \
   || fail "без Reality не должно быть realitySettings, encryption по умолчанию none"
 

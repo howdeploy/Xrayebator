@@ -29,6 +29,12 @@ cd "$REPO_ROOT"
 WORKDIR=$(mktemp -d /tmp/xrayebator-traffic-limit.XXXXXX)
 trap 'rm -rf "$WORKDIR"' EXIT
 
+# Изоляция бэкендов: снятие/возврат лимита дёргает lifecycle профилей, который
+# при установленном AWG пересобирает awg0.conf. Без собственного BACKENDS_ROOT
+# он переписывает живой конфиг бэкенда и стирает пиров (найдено на живом
+# сервере после прогона полного набора тестов).
+BACKENDS_ROOT="$WORKDIR/xrayebator-backends"
+
 source "$REPO_ROOT/xrayebator"
 
 CONFIG_FILE="$WORKDIR/config.json"

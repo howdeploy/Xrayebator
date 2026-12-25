@@ -112,7 +112,7 @@ Xrayebator 不会更改主机的 TCP 拥塞控制算法，也不会写入或应�
 | `sudo xrayebator kernel-guard [--status\|--enable\|--disable] [--quiet]` | 针对 CVE-2026-98432 的加固（IPv4 选项处理中的 use-after-free，CVSS 9.8，影响所有 IPv4 TCP 监听器）。`--enable` 在内核中关闭 MPTCP（`/etc/sysctl.d/99-xrayebator-netguard.conf` 中的 `net.mptcp.enabled = 0`），并按 Ubuntu 安全团队的规则丢弃带 IP 选项的入站 IPv4 TCP 报文——使用独立的 nftables 表与自己的开机单元，刻意**不用** `nftables.service`，因为其默认的 `flush ruleset` 会在开机时清掉 UFW 规则集。MPTCP 还会由迁移 `netguard_mptcp_2026` 自动关闭；丢弃 IPv4 选项则保持显式开启，因为它改变服务器接受哪些报文。`--status` 报告运行中的内核、`newer_kernel_installed`、`reboot_required`、`mptcp_enabled`、`ipv4_options_drop`、Xray-core 版本以及是否不低于 `26.10.31`（`xray_mptcp_safe`）。它是缓解措施，不是内核更新。同样提供为菜单第 16 项 |
 | `sudo xrayebator ssh-protect [--status\|--enable\|--disable] [--unban IP\|--prune-ignore] [--quiet]` | SSH 防爆破保护：安装 `fail2ban`，启用基于 journald 的 `sshd` 规则（10 分钟内 4 次失败 → 封禁 30 分钟，屡犯最长一天），并在 `sshd_config.d` 写入 `MaxAuthTries 3` / `LoginGraceTime 30`。**密码登录保持启用** —— 桌面 GUI 通过它管理服务器，改用密钥属于运营者的独立决定。幂等：drop-in 先经 `sshd -t` 校验，`ssh` 只 `reload` 不 `restart`，已打开的 GUI 会话不会被断开。`install.sh` 与 `quickstart` 会自动启用（部署 JSON 中有 `ssh_protect`）；`--quiet` 供脚本使用。菜单第 15 项与 GUI 的**安全与 TLS**选项卡提供同一功能。实测：公开 VPS 上 24 小时 9 953 次失败（115 个地址），启用后约 72 次/小时。执行命令的地址在 24 小时内免于封禁（`ignoreip` 加过期标记；到期后由 `--prune-ignore` 经 `xrayebator-ssh-ignoreip.timer` 移除） |
 | `sudo xrayebator profiles` | 以 JSON 数组输出服务器全部配置档（供桌面 GUI「服务器设置」页使用）；有效期同时包含用于服务端执行的 epoch 秒（`expire`）和用于界面显示的服务器本地日历日期（`expire_date`），因此不同时区的客户端也会显示用户选择的日期 |
-| `sudo xrayebator profile-create --name 名称 [--transport tcp\|tcp-utls\|tcp-xudp\|tcp-mux\|grpc\|xhttp] [--port P] [--count N] [--expire 日期]` | 非交互式创建单个或多个配置档；`--expire` 接受 `YYYY-MM-DD[ HH:MM]`、epoch 秒或 13 位毫秒。只选日期时，配置档在服务器本地时区的当天 `23:59:59` 之前（含该秒）有效；指定时间时按同一服务器时区执行。过去的有效期会被拒绝；已有名称不会被覆盖——它们会进入 `errors`（GUI 在创建前也会预检名称冲突，因为删除以配置档为单位，名称唯一才能保证删除精确），打印 `{"ok":true,"names":[...],"errors":[...]}` |
+| `sudo xrayebator profile-create --name 名称 [--transport tcp\|tcp-utls\|tcp-xudp\|tcp-mux\|grpc\|xhttp] [--port P] [--count N] [--expire 日期] [--without-pq]` | 非交互式创建单个或多个配置档。XHTTP 默认使用 PQ。`--without-pq` 仅适用于 XHTTP，在空闲端口或兼容入站上创建 `encryption=none` 的旧式配置档。`--expire` 接受 `YYYY-MM-DD[ HH:MM]`、epoch 秒或 13 位毫秒。只选日期时，配置档在服务器本地时区的当天 `23:59:59` 之前（含该秒）有效；指定时间时按同一服务器时区执行。过去的有效期会被拒绝；已有名称不会被覆盖——它们会进入 `errors`（GUI 在创建前也会预检名称冲突，因为删除以配置档为单位，名称唯一才能保证删除精确），打印 `{"ok":true,"names":[...],"errors":[...]}` |
 | `sudo xrayebator profile-delete --name 名称` | 非交互式删除配置档；被删配置档的后端授权会立即吊销——AWG peer 从 `awg0.conf` 移除，Hysteria 密码从 `server.yaml` 移除（不会残留孤立凭据），名称可立即复用；打印 `{"ok":true,"name":"..."}` |
 | `sudo xrayebator profile-revoke --name 名称 [--full]` | 重新签发订阅链接：新的 `sub_token`；带 `--full` 时还会更换该配置档所有 inbound 中的 uuid（已下载的配置立即失效），打印 JSON |
 | `sudo xrayebator profile-expire --name 名称 --expire 日期\|epoch\|none` | 设置、延长或取消配置档有效期；只输入日期时，在服务器本地时区的当天 `23:59:59`（含）到期，显式输入的时间按同一时区原样使用；立即生效（已过期会移除客户端，延长则恢复），打印 JSON |
@@ -129,6 +129,12 @@ Xrayebator 不会更改主机的 TCP 拥塞控制算法，也不会写入或应�
 | `sudo xrayebator bypass remove --domain D` | 从分流规则移除一个域名（JSON） |
 | `sudo xrayebator bypass reset` | 清空所有自定义分流规则（JSON） |
 | `sudo xrayebator bypass bundle [--group a,b,c]` | 应用默认分流分组；不带 `--group` 时重新应用全部分组（JSON） |
+| `sudo xrayebator warp-setup [--force]` | 注册 Cloudflare WARP 设备并将密钥以 `0600` 保存在 `/usr/local/etc/xrayebator/warp/`；按需安装 `wgcf`。幂等（`already: true`），`--force` 重新注册。输出 JSON |
+| `sudo xrayebator warp-mode all\|games-direct\|off` | 将 catch-all 指向 WARP（`all`）；`geosite:category-games` 直连、其余走 WARP（`games-direct`）；或把 catch-all 恢复为 `direct`（`off`）。备份配置、校验并重启 Xray；输出 JSON |
+| `sudo xrayebator warp-status` | 以 JSON 输出 WARP 状态：`configured`、`mode`、`applied` |
+| `sudo xrayebator cascade status` | 以 JSON 输出级联状态：`configured`、`enabled`、`address`、`port`、`transport`、`sni` |
+| `sudo xrayebator cascade upstream --uri VLESS\|--file JSON` | 设置境外出口节点（`0600`）；替换前先校验，级联已启用时自动重新应用 |
+| `sudo xrayebator cascade on\|off` | 把兜底规则切到 `cascade-upstream` 或改回 `direct`；`off` 同时移除两个级联出站及其规则 |
 | `sudo xrayebator backend-status` | 以 JSON 输出多协议后端注册表状态（`{"ok":true,"backends":{…}}`） |
 | `sudo xrayebator backend-start --type hysteria2\|awg` | 启动已安装但单元未激活的后端（重启或手动停止之后）：AWG 会先加载内核模块，再启动单元并验证接口；输出 JSON（本来就运行时返回 `already: true`）。GUI 的 **启动** 按钮调用的就是它 |
 | `sudo xrayebator hysteria2-install [--port P] [--grant-all]` | 安装 Hysteria 2 UDP 后端：从 `HyNetworks/hysteria` 官方 release 下载二进制（SHA-256 校验）、专用 `hysteria` 服务账户、独立 systemd 单元（`CAP_NET_BIND_SERVICE`）、QUIC sysctl 缓冲、自适应 TLS（优先复用订阅的 Let's Encrypt 证书并附续期 deploy-hook，否则自签）；UDP 端口默认 443；输出 JSON（已安装时 `already: true`） |
@@ -594,25 +600,99 @@ nginx，也不会用 IP 覆盖订阅标记（否则 GUI 会拿到一个失效的
 
 ## 级联与上游节点
 
+`--without-pq` 的范围取决于命令。`quickstart --without-pq` 表示不向受管理的多线路配置档添加额外 PQ 线路。`profile-create --transport xhttp --without-pq` 则以 `encryption=none` 创建基础 XHTTP 配置档。
+
 级联是服务端的出站与路由模式，而不是新的客户端配置档。客户端仍然连接当前 VPS：
 
 ```text
 客户端 → 当前 VPS → 境外 VLESS Reality 上游 → 互联网
 ```
 
-菜单第 `8` 项把参数保存到 `/usr/local/etc/xray/upstreams/cascade.json`，
-添加 `cascade-upstream` 出站，并且只切换 `network=tcp,udp` 这条兜底规则。
+目标网站看到的是**境外**节点，而不是入口地址。这正是它的意义：客户端连接的地址不会出现在对端，
+因此能承受那种"上报地址"从而烧掉普通 VPN 的情况。级联**不能**做到的是让入口本身不可被封：如果
+入口被烧，链接仍须更换。它把昂贵的部分（入口与已签发的链接）与廉价的部分（可单独更换的出口）分开。
 
-支持两种上游类型：VLESS Reality over TCP（含 Vision 与 XUDP）以及 XHTTP。
-菜单可以直接接受现成的 `vless://` 链接并自动迁移与传输相关的参数；手工输入时需要
-`address`、`port`、`uuid`、`publicKey`、`shortId`、SNI 和指纹。
-如果级联已经启用，更换上游会重建出站与路由并重启 Xray，无需先关闭再开启。
+WARP 与级联解决同一问题且**互斥**：两者都会重写 `network=tcp,udp` 兜底规则，启用其一会替换另一个。
+每台服务器只应选择其中一种。
 
-关闭级联会移除 `cascade-upstream` 出站，并把兜底规则改回 `direct`。
-运行时的配置改动经过 `backup_config`、`safe_jq_write` 与 `safe_restart_xray`；安装程序与项目更新有各自的校验、重启和回滚路径。
+### CLI
+
+```bash
+sudo xrayebator cascade status                                 # JSON：configured / enabled / upstream
+sudo xrayebator cascade upstream --uri 'vless://…'             # 设置境外出口
+sudo xrayebator cascade upstream --file /root/upstream.json    # 或使用已准备的 JSON
+sudo xrayebator cascade on                                     # 兜底规则 → cascade-upstream
+sudo xrayebator cascade off                                    # 兜底规则 → direct
+```
+
+参数保存在 `/usr/local/etc/xray/upstreams/cascade.json`（`0600`）。`cascade upstream` 失败时不会
+触碰原有节点：候选配置在替换文件前先经校验；若级联已启用，新上游在事务备份下应用，失败则回滚。
+`cascade off` 把兜底规则改回 `direct`，并移除两个级联出站及其规则。
+
+支持两种上游类型：VLESS Reality over TCP（含 Vision 与 XUDP）以及 XHTTP。菜单可以直接接受现成的
+`vless://` 链接并自动迁移与传输相关的参数；手工输入时需要 `address`、`port`、`uuid`、
+`publicKey`、`shortId`、SNI 和指纹。如果级联已经启用，更换上游会重建出站与路由并重启 Xray，
+无需先关闭再开启。
+
+### 桌面
+
+「安全与 TLS」面板中 WARP 卡片旁新增级联卡片：状态、上游地址、传输与 SNI，以及启用与刷新。
+两张卡片在变更后互相重读状态，因为两种模式不能同时生效。注册上游节点仍在终端进行——那是一次性
+步骤且涉及 VLESS 链接，卡片中给出了现成命令。
 
 第 `10` 项配置的是另一侧：把当前 VPS 变成境外节点，供另一台服务器的级联连入。
+## WARP 作为出口地址
 
+级联需要第二台服务器。更省事的方式是让用户流量经 Cloudflare WARP 出去：对端看到的是 Cloudflare
+地址，客户端连接的地址不会出现在另一侧，也不需要额外租用任何东西。这是"入口与出口必须不同"规则中
+出口的一半。同一主机商的第二个 IP 通常更差：它大多落在同一子网，会与第一个一起被封。
+
+```bash
+sudo xrayebator warp-setup              # 注册 WARP 设备，密钥 0600
+sudo xrayebator warp-mode games-direct  # 游戏直连，其余走 WARP
+sudo xrayebator warp-status             # JSON：configured / mode / applied
+```
+
+`warp-setup` 幂等（`{"ok":true,"already":true}`），`--force` 会重新注册设备。状态保存在
+`/usr/local/etc/xrayebator/warp/`：`warp.json` 为 `0600` root（私钥、对端公钥、分配到的地址、
+`reserved`），`mode` 保存当前模式。`wgcf` 按需安装。
+
+三种模式（`warp-mode`）：
+
+| 模式 | 行为 | 适用 |
+|---|---|---|
+| `all` | catch-all 全部走 WARP | 入口与出口最大程度分离，代价是延迟 |
+| `games-direct` | `geosite:category-games` 直连，其余走 WARP | 游戏：额外延迟与 WARP 抖动不可接受 |
+| `off` | catch-all 恢复为 `direct` | 回滚，或不需要分离出口时 |
+
+`games-direct` 来自实测的取舍。在测试主机上，WARP 对非 Cloudflare 目标增加约 30-40 毫秒端到端
+延迟；吞吐量视对端和时段为直连的 60-100%。更要紧的是 WARP 会间歇性不可达：连续多次请求可能失败
+数十秒，然后自行恢复。对交互式游戏来说，这比增加的延迟更糟，因此游戏流量被有意排除在 WARP 之外，
+而浏览和普通应用仍然经 Cloudflare 出口。
+
+从服务器测量 WARP 时有两个陷阱，二者都会看起来像"WARP 坏了"，其实并非如此。
+第一，WARP 给客户端的是双栈地址：`api.ipify.org` 只支持 IPv4，而 `ifconfig.me` 与
+`icanhazip.com` 可能经由隧道的 IPv6（`2a09:bac5:…`）应答。在自身 IPv6 不可路由的主机上，仅
+IPv4 的探测会超时，而 WARP 本身完全正常——因此先同时探测两族地址（`https://api.ipify.org`、
+`https://ifconfig.me/ip`）再下结论。第二，`www.google.com` 在无 Cookie 时返回 `302`：只要不是
+`000` 就视为可达，`302` 不是失败。真实主机验证：连续六次经 WARP 访问 `google.com` 均返回 200，
+而同一循环中的 `api.ipify.org` 返回空，Cloudflare 的 trace 端点显示 `warp=on` 且地址为
+`2a09:bac5:…`。
+两点运维提醒。第一，`reserved`（注册返回的 `client_id` 中三个字节）是必需的：没有它 WARP 不会
+应答；若 Cloudflare API 未返回 `client_id`，管理器会回退为 `[0,0,0]`，可用但可能不够稳定。
+第二，WARP 是别人的基础设施：Cloudflare 能看到这些流量，服务免费但有速率限制，从已被大量使用的
+地址注册可能被拒绝。它是对第二台节点的务实替代，而不是永久网关。
+
+必须从服务器本身验证，而不只是看配置。`channel-test` 会通过配置档的线路启动真实客户端，因此它
+看到的出口地址就是用户会得到的地址：
+
+```bash
+curl -s https://api.ipify.org                       # 服务器自身的出口
+sudo xrayebator channel-test --name NAME --url https://api.ipify.org
+```
+
+应用 `warp-mode` 后，服务器自身出口与经线路的出口必须不同。若两者仍然相同，说明 catch-all 未更新
+——检查 `warp-status` 的 `applied`。
 ## 自有域名与 self-steal 挡板
 
 Self-steal 会在 `127.0.0.1:9444` 部署带有效证书的 nginx，Reality 入站则获得
@@ -624,8 +704,44 @@ Self-steal 会在 `127.0.0.1:9444` 部署带有效证书的 nginx，Reality 入�
 
 可用模板：`Simple web template`、`SNI template`、`Nothing SNI template`。
 
+页面在不同服务器之间并不相同。固定挡板本身就是一种特征：主动探测只需把应答与已知文本比对，
+而不同主机上的相同页面会指向同一个生成器。因此每次渲染都会从一组中性的服务用语中选取标题与副标题，
+文档语言随机（`en`、`de` 或省略属性），并在 `<meta name="generator">` 中写入随机指纹。两台使用相同
+模板的主机不应产生相同的页面。文本刻意保持普通——它们只是普通的服务页面。
+
 如果 `443` 上没有入站，Xrayebator 会创建一个只用于回落、没有客户端的 Reality 入站
 `inbound-443` —— 否则外部对 `https://domain/` 的 TLS 探测无法经 Xray 回落到挡板。
+
+## XHTTP 调优
+
+XHTTP 入站带有 `extra` 块，而且它很重要：缺少 padding、请求限制与 XMUX 时，Reality 之上的 XHTTP
+流很容易被分类。管理器与 XMUX 迁移写入的块如下：
+
+```json
+{
+  "xPaddingBytes": "100-1000",
+  "noSSEHeader": true,
+  "scMaxEachPostBytes": "1000000-2000000",
+  "scMinPostsIntervalMs": "10-50",
+  "scMaxBufferedPosts": 20,
+  "scStreamUpServerSecs": "90-180",
+  "xmux": {
+    "maxConcurrency": "16-32",
+    "hMaxRequestTimes": "600-900",
+    "hMaxReusableSecs": "1800-3000",
+    "hKeepAlivePeriod": 0
+  }
+}
+```
+
+显式设置 `scMaxBufferedPosts` 与 `scStreamUpServerSecs` 是因为内核默认值本身就构成可识别的时间特征——
+较短的 stream-up 窗口很显眼。这里的 `xmux` 面向吞吐量；承载大量客户端的桥接节点可能更愿意降低
+`maxConcurrency`，代价是单客户端速度。
+
+关于 `cMaxLifetimeMs`：早先版本的管理器把它写入 `xmux`，但 Xray 内核中并没有这个字段——
+`json:"cMaxLifetimeMs"` 在 26.11.9 的二进制中出现零次，而其他 XMUX 键各出现三次。由于 `extra` 按原始
+消息解析，未知键会被静默忽略，所以配置一直有效，而该选项实际上没有作用。现已替换为内核确实理解的
+`hMaxRequestTimes` 与 `hMaxReusableSecs`。
 
 ## 域名与 DNS
 
