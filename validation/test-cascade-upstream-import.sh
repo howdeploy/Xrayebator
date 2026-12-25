@@ -16,7 +16,8 @@ jq -e '.transport == "tcp" and .flow == "xtls-rprx-vision" and .short_id == "5db
 tcp_file=$(mktemp)
 printf '%s\n' "$tcp_json" > "$tcp_file"
 tcp_out=$(_cascade_build_outbound_json "$tcp_file")
-jq -e '.streamSettings.network == "tcp" and .settings.vnext[0].users[0].flow == "xtls-rprx-vision"' <<< "$tcp_out" >/dev/null || fail "TCP outbound incorrect"
+jq -e '.streamSettings.network == "tcp" and .settings.flow == "xtls-rprx-vision"
+  and (.settings | has("vnext") | not)' <<< "$tcp_out" >/dev/null || fail "TCP outbound incorrect"
 
 xhttp_json=$(_cascade_parse_vless_uri "$XHTTP_URI")
 jq -e '.transport == "xhttp" and .xhttp_path == "/api/v1" and .xhttp_mode == "auto"' <<< "$xhttp_json" >/dev/null || fail "XHTTP URI parsed incorrectly"
@@ -24,7 +25,7 @@ jq -e '.transport == "xhttp" and .xhttp_path == "/api/v1" and .xhttp_mode == "au
 xhttp_file=$(mktemp)
 printf '%s\n' "$xhttp_json" > "$xhttp_file"
 xhttp_out=$(_cascade_build_outbound_json "$xhttp_file")
-jq -e '.streamSettings.network == "xhttp" and .streamSettings.xhttpSettings.path == "/api/v1" and (.settings.vnext[0].users[0] | has("flow") | not)' <<< "$xhttp_out" >/dev/null || fail "XHTTP outbound incorrect"
+jq -e '.streamSettings.network == "xhttp" and .streamSettings.xhttpSettings.path == "/api/v1" and (.settings | has("flow") | not)' <<< "$xhttp_out" >/dev/null || fail "XHTTP outbound incorrect"
 
 if _cascade_parse_vless_uri 'vless://11111111-1111-4111-8111-111111111111@example.com:443?encryption=none&type=grpc&security=reality&sni=example.com&pbk=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN' >/dev/null 2>&1; then
   fail "unsupported gRPC URI was accepted"

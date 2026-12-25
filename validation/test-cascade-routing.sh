@@ -80,11 +80,11 @@ upstream_file="$UPSTREAMS_DIR/cascade.json"
 outbound_json=$(_cascade_build_outbound_json "$upstream_file") || fail "cascade outbound build failed"
 jq -e '.tag == "cascade-upstream" and .protocol == "vless"' <<< "$outbound_json" >/dev/null \
   || fail "cascade outbound build produced wrong tag/protocol"
-jq -e '.settings.vnext[0].users[0].id == "11111111-1111-4111-8111-111111111111"' <<< "$outbound_json" >/dev/null \
+jq -e '.settings.id == "11111111-1111-4111-8111-111111111111"' <<< "$outbound_json" >/dev/null \
   || fail "cascade outbound uuid mismatch"
 jq -e '.streamSettings.sockopt.dialerProxy == "cascade-fragment" and .streamSettings.sockopt.tcpFastOpen == true and .streamSettings.sockopt.tcpNoDelay == true' <<< "$outbound_json" >/dev/null \
   || fail "cascade tcp outbound missing dialerProxy/tcpFastOpen/tcpNoDelay"
-! jq -e '.settings.vnext[0].users[0].packetEncoding' <<< "$outbound_json" >/dev/null \
+! jq -e '.settings | has("packetEncoding")' <<< "$outbound_json" >/dev/null \
   || fail "plain tcp upstream unexpectedly has packetEncoding"
 jq -e '.streamSettings.realitySettings.serverName == "front.example.com" and .streamSettings.realitySettings.fingerprint == "chrome"' <<< "$outbound_json" >/dev/null \
   || fail "cascade reality settings mismatch (sni/fingerprint)"
@@ -214,8 +214,8 @@ jq -e '
     .streamSettings == {network:"tcp",security:"none"} and
     .settings.servers[0].address == "127.0.0.1" and .settings.servers[0].port == 15444 and
     (.settings.servers[0].password | test("^[a-f0-9]{48}$"))) and
-  (outbound("cascade-upstream") | .settings.vnext[0].address == "2001:db8::10"
-    and .settings.vnext[0].users[0].id == "11111111-1111-4111-8111-111111111111"
+  (outbound("cascade-upstream") | .settings.address == "2001:db8::10"
+    and .settings.id == "11111111-1111-4111-8111-111111111111"
     and .streamSettings.realitySettings.shortId == "abcd1234"
     and .streamSettings.xhttpSettings.mode == "stream-one")
 ' "$output" >/dev/null || fail "private cascade routing or ingress mismatch"

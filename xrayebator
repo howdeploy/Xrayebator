@@ -1496,11 +1496,13 @@ _channel_client_config_pure() {
       }],
       outbounds: [{
         protocol: "vless",
-        settings: {vnext: [{
+        settings: ({
           address: $r.server, port: $r.port,
-          users: [({id: $r.uuid, encryption: (if $r.encryption == "" then "none" else $r.encryption end), level: 0}
-                  + (if $r.flow != "" then {flow: $r.flow} else {} end))]
-        }]},
+          id: $r.uuid,
+          encryption: (if $r.encryption == "" then "none" else $r.encryption end),
+          level: 0
+        }
+        + (if $r.flow != "" then {flow: $r.flow} else {} end)),
         streamSettings: ({network: net, security: $r.security}
           + (if $r.security == "reality" then
                {realitySettings: {serverName: $r.sni, fingerprint: $r.fp, publicKey: $r.pbk,
@@ -7178,18 +7180,13 @@ _cascade_build_outbound_json() {
     {
       tag: "cascade-upstream",
       protocol: "vless",
-      settings: {
-        vnext: [{
-          address: $u.address,
-          port: $u.port,
-          users: [{
-            id: $u.uuid,
-            encryption: "none"
-          }
-          + (if (($u.flow // "") | length) == 0 then {} else {flow: $u.flow} end)
-          + (if (($u.packet_encoding // "") | length) == 0 then {} else {packetEncoding: $u.packet_encoding} end)]
-        }]
-      },
+      settings: ({
+        address: $u.address,
+        port: $u.port,
+        id: $u.uuid,
+        encryption: "none"
+      }
+      + (if (($u.flow // "") | length) == 0 then {} else {flow: $u.flow} end)),
       streamSettings: ({
         network: $transport,
         security: "reality",
@@ -7422,7 +7419,9 @@ _cascade_apply_current_upstream() {
   outbound_json=$(_cascade_build_outbound_json "$upstream_file") || return 1
   fragment_json=$(_cascade_build_fragment_outbound_json) || return 1
   address=$(jq -r '.address' "$upstream_file")
-  old_address=$(jq -r 'first(.outbounds[]? | select(.tag == "cascade-upstream") | .settings.vnext[0].address) // ""' "$CONFIG_FILE" 2>/dev/null)
+  # Плоская форма settings (address/port/id) — ядро 26.12.22 убрало vnext;
+  # vnext оставлен как fallback для конфигов, собранных старыми версиями.
+  old_address=$(jq -r 'first(.outbounds[]? | select(.tag == "cascade-upstream") | (.settings.address // .settings.vnext[0].address // "")) // ""' "$CONFIG_FILE" 2>/dev/null)
   [[ -f "$CASCADE_ACTIVE_FILE" ]] && had_active=true
 
   backup_config "$reason" rollback_config || return 1
