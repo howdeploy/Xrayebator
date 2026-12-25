@@ -46,6 +46,62 @@ _ipv6_query_strategy() {
   fi
 }
 
+# Классифицирует текущий .dns.servers[0] в config.json для решения о миграции на DoH Local:
+# - adguard_local : 127.0.0.1 (локальный AdGuard Home)
+# - doh_local     : https+local://*
+# - adguard_dns   : dns.adguard-dns.com в конфиге
+# - custom        : пользовательский DNS (IPv4/IPv6/hostname UDP-резолвер, поддерживаемые
+#                   схемы app/dns/nameserver.go, fakedns или JSON-объект сервера Xray) —
+#                   не перезаписывать при update.sh
+# - migrate       : пустой/отсутствующий DNS, голый localhost, legacy https:// или неизвестная схема
+_update_classify_dns_pure() {
+  local config_file="$1"
+  local first_type first_val
+
+  first_type=$(jq -r '(.dns.servers[0] // null) | type' "$config_file" 2>/dev/null)
+  if [[ "$first_type" == "object" ]]; then
+    echo "custom"
+    return 0
+  fi
+
+  if [[ "$first_type" != "string" ]]; then
+    if grep -q "dns.adguard-dns.com" "$config_file" 2>/dev/null; then
+      echo "adguard_dns"
+      return 0
+    fi
+    echo "migrate"
+    return 0
+  fi
+
+  first_val=$(jq -r '.dns.servers[0] // ""' "$config_file" 2>/dev/null)
+  if [[ "$first_val" == "127.0.0.1" ]]; then
+    echo "adguard_local"
+    return 0
+  fi
+  if [[ "$first_val" == "https+local://"* ]]; then
+    echo "doh_local"
+    return 0
+  fi
+  if grep -q "dns.adguard-dns.com" "$config_file" 2>/dev/null; then
+    echo "adguard_dns"
+    return 0
+  fi
+  if [[ -z "$first_val" || "$first_val" == "localhost" || "$first_val" == "https://"* ]]; then
+    echo "migrate"
+    return 0
+  fi
+  if [[ "$first_val" =~ ^(udp|udp\+local|tcp|tcp\+local|quic\+local|h2c|h2c\+local):// ]] \
+     || [[ "$first_val" == "fakedns" || "$first_val" == "fakedns+others" ]] \
+     || [[ "$first_val" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(:[0-9]{1,5})?$ ]] \
+     || [[ "$first_val" =~ ^(\[[0-9A-Fa-f:.]+\](:[0-9]{1,5})?|[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*)$ ]] \
+     || { [[ "$first_val" == *[A-Za-z]* ]] && [[ "$first_val" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?(:[0-9]{1,5})?$ ]]; }; then
+    echo "custom"
+    return 0
+  fi
+
+  echo "migrate"
+}
+
 # ═══════════════════════════════════════════════════════════
 # ADGUARD HOME CLEANUP (legacy deprecated component — Plan 8.3)
 # ═══════════════════════════════════════════════════════════
@@ -917,26 +973,36 @@ CONFIG_FILE="/usr/local/etc/xray/config.json"
 if [[ -f "$CONFIG_FILE" ]]; then
   echo -e "${YELLOW}Проверка настроек DNS...${NC}"
 
-  # Проверяем: если DNS -> 127.0.0.1 (AdGuard Home), не трогаем
-  CURRENT_DNS=$(jq -r '.dns.servers[0] // ""' "$CONFIG_FILE" 2>/dev/null)
-  if [[ "$CURRENT_DNS" == "127.0.0.1" ]]; then
-    echo -e "${GREEN}  ✓ DNS -> 127.0.0.1 (AdGuard Home) -- сохранено${NC}"
-  elif [[ "$CURRENT_DNS" == "https+local://"* ]]; then
-    echo -e "${GREEN}  ✓ DNS -> DoH Local -- сохранено${NC}"
-  elif ! grep -q "dns.adguard-dns.com" "$CONFIG_FILE" 2>/dev/null; then
-    echo -e "${CYAN}  → Миграция на DoH Local${NC}"
+  # Не перезаписываем локальный AdGuard, DoH Local и осознанно настроенный оператором DNS
+  DNS_CLASS=$(_update_classify_dns_pure "$CONFIG_FILE")
+  case "$DNS_CLASS" in
+    adguard_local)
+      echo -e "${GREEN}  ✓ DNS -> 127.0.0.1 (AdGuard Home) -- сохранено${NC}"
+      ;;
+    doh_local)
+      echo -e "${GREEN}  ✓ DNS -> DoH Local -- сохранено${NC}"
+      ;;
+    adguard_dns)
+      echo -e "${GREEN}  ✓ AdGuard DNS уже настроен${NC}"
+      ;;
+    custom)
+      CURRENT_DNS=$(jq -r '(.dns.servers[0] | if type == "object" then (.address // "object") else . end) // "custom"' "$CONFIG_FILE" 2>/dev/null)
+      echo -e "${GREEN}  ✓ DNS -> ${CURRENT_DNS} (пользовательский) -- сохранено${NC}"
+      ;;
+    *)
+      echo -e "${CYAN}  → Миграция на DoH Local${NC}"
 
-    # IPv6-only: если нет публичного IPv4, Xray не резолвит A-records через UseIPv4.
-    query_strategy=$(_ipv6_query_strategy)
+      # IPv6-only: если нет публичного IPv4, Xray не резолвит A-records через UseIPv4.
+      query_strategy=$(_ipv6_query_strategy)
 
-    # Создаём новую конфигурацию DNS.
-    # IPv6-only: нет маршрута до IPv4-резолверов (1.1.1.1) — используем IPv6-совместимый DoH.
-    if _detect_ipv6_only; then
-      dns_doh_server="https+local://dns.google/dns-query"
-    else
-      dns_doh_server="https+local://1.1.1.1/dns-query"
-    fi
-    NEW_DNS=$(cat <<DNSEOF
+      # Создаём новую конфигурацию DNS.
+      # IPv6-only: нет маршрута до IPv4-резолверов (1.1.1.1) — используем IPv6-совместимый DoH.
+      if _detect_ipv6_only; then
+        dns_doh_server="https+local://dns.google/dns-query"
+      else
+        dns_doh_server="https+local://1.1.1.1/dns-query"
+      fi
+      NEW_DNS=$(cat <<DNSEOF
 {
   "servers": [
     "${dns_doh_server}",
@@ -948,32 +1014,31 @@ if [[ -f "$CONFIG_FILE" ]]; then
 DNSEOF
 )
 
-    # Обновляем DNS секцию в конфиге.
-    # Обновляем только servers/queryStrategy/disableCache, сохраняя пользовательские
-    # hosts и прочие кастомные поля DNS (точечные полевые апдейты вместо сброса всего блока).
-    # См. выше: формат конфига Xray ≥ 26.10 берёт из расширения файла.
-    TMP_FILE=$(mktemp --suffix=.json /tmp/xray-cfg.XXXXXX 2>/dev/null) \
-      || TMP_FILE=$(mktemp /tmp/xray-cfg.XXXXXX) || {
-      echo -e "${YELLOW}  ⚠ mktemp failed (DNS обновление пропущено)${NC}"
-      true
-    }
-    if [[ -n "$TMP_FILE" ]] && jq --argjson dns "$NEW_DNS" \
-       '.dns.servers = $dns.servers | .dns.queryStrategy = $dns.queryStrategy | .dns.disableCache = ($dns.disableCache // false)' \
-       "$CONFIG_FILE" > "$TMP_FILE" 2>/dev/null \
-       && [[ -s "$TMP_FILE" ]] \
-       && xray run -test -config "$TMP_FILE" 2>&1 | grep -q "^Configuration OK\.$"; then
-      mv "$TMP_FILE" "$CONFIG_FILE"
-      # Restore mode/owner (mktemp создаёт с mode 600, mv наследует root)
-      chmod 644 "$CONFIG_FILE"
-      chown root:root "$CONFIG_FILE" 2>/dev/null || true
-      echo -e "${GREEN}  ✓ DNS обновлён на DoH Local (${dns_doh_server})${NC}"
-    else
-      rm -f "$TMP_FILE"
-      echo -e "${YELLOW}  ⚠ Не удалось обновить DNS (size-check или xray test failed, конфиг без изменений)${NC}"
-    fi
-  else
-    echo -e "${GREEN}  ✓ AdGuard DNS уже настроен${NC}"
-  fi
+      # Обновляем DNS секцию в конфиге.
+      # Обновляем только servers/queryStrategy/disableCache, сохраняя пользовательские
+      # hosts и прочие кастомные поля DNS (точечные полевые апдейты вместо сброса всего блока).
+      # См. выше: формат конфига Xray ≥ 26.10 берёт из расширения файла.
+      TMP_FILE=$(mktemp --suffix=.json /tmp/xray-cfg.XXXXXX 2>/dev/null) \
+        || TMP_FILE=$(mktemp /tmp/xray-cfg.XXXXXX) || {
+        echo -e "${YELLOW}  ⚠ mktemp failed (DNS обновление пропущено)${NC}"
+        true
+      }
+      if [[ -n "$TMP_FILE" ]] && jq --argjson dns "$NEW_DNS" \
+         '.dns.servers = $dns.servers | .dns.queryStrategy = $dns.queryStrategy | .dns.disableCache = ($dns.disableCache // false)' \
+         "$CONFIG_FILE" > "$TMP_FILE" 2>/dev/null \
+         && [[ -s "$TMP_FILE" ]] \
+         && xray run -test -config "$TMP_FILE" 2>&1 | grep -q "^Configuration OK\.$"; then
+        mv "$TMP_FILE" "$CONFIG_FILE"
+        # Restore mode/owner (mktemp создаёт с mode 600, mv наследует root)
+        chmod 644 "$CONFIG_FILE"
+        chown root:root "$CONFIG_FILE" 2>/dev/null || true
+        echo -e "${GREEN}  ✓ DNS обновлён на DoH Local (${dns_doh_server})${NC}"
+      else
+        rm -f "$TMP_FILE"
+        echo -e "${YELLOW}  ⚠ Не удалось обновить DNS (size-check или xray test failed, конфиг без изменений)${NC}"
+      fi
+      ;;
+  esac
 
   echo ""
 fi
