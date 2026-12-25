@@ -74,11 +74,15 @@ _update_classify_dns_pure() {
   fi
 
   first_val=$(jq -r '.dns.servers[0] // ""' "$config_file" 2>/dev/null)
-  if [[ "$first_val" == "127.0.0.1" ]]; then
+  # Xray разбирает схемы и служебные значения без учёта регистра (strings.EqualFold
+  # в app/dns/nameserver.go), поэтому сравниваем в нижнем регистре: H2C://... или
+  # LocalHost ядро примет, и перезаписывать их нельзя.
+  local first_lc="${first_val,,}"
+  if [[ "$first_lc" == "127.0.0.1" ]]; then
     echo "adguard_local"
     return 0
   fi
-  if [[ "$first_val" == "https+local://"* ]]; then
+  if [[ "$first_lc" == "https+local://"* ]]; then
     echo "doh_local"
     return 0
   fi
@@ -86,15 +90,18 @@ _update_classify_dns_pure() {
     echo "adguard_dns"
     return 0
   fi
-  if [[ -z "$first_val" || "$first_val" == "localhost" || "$first_val" == "https://"* ]]; then
+  if [[ -z "$first_lc" || "$first_lc" == "localhost" || "$first_lc" == "https://"* ]]; then
     echo "migrate"
     return 0
   fi
-  if [[ "$first_val" =~ ^(udp|udp\+local|tcp|tcp\+local|quic\+local|h2c|h2c\+local):// ]] \
-     || [[ "$first_val" == "fakedns" || "$first_val" == "fakedns+others" ]] \
-     || [[ "$first_val" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(:[0-9]{1,5})?$ ]] \
-     || [[ "$first_val" =~ ^(\[[0-9A-Fa-f:.]+\](:[0-9]{1,5})?|[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*)$ ]] \
-     || { [[ "$first_val" == *[A-Za-z]* ]] && [[ "$first_val" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?(:[0-9]{1,5})?$ ]]; }; then
+  # [a-z0-9_] в метке: имена хостов с подчёркиванием встречаются в докере и во
+  # внутреннем DNS, а net.ParseAddress в ядре отдаёт любую не-IP строку как
+  # DomainAddress, то есть такой сервер конфиг принимает.
+  if [[ "$first_lc" =~ ^(udp|udp\+local|tcp|tcp\+local|quic\+local|h2c|h2c\+local):// ]] \
+     || [[ "$first_lc" == "fakedns" || "$first_lc" == "fakedns+others" ]] \
+     || [[ "$first_lc" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(:[0-9]{1,5})?$ ]] \
+     || [[ "$first_lc" =~ ^(\[[0-9a-f:.]+\](:[0-9]{1,5})?|[0-9a-f:]*:[0-9a-f:]*:[0-9a-f:.]*)$ ]] \
+     || { [[ "$first_lc" == *[a-z]* ]] && [[ "$first_lc" =~ ^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*\.?(:[0-9]{1,5})?$ ]]; }; then
     echo "custom"
     return 0
   fi

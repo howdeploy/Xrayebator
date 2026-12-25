@@ -60,6 +60,17 @@ assert_class "legacy_https"        "migrate"       '{"dns":{"servers":["https://
 assert_class "unsupported_tls_loc" "migrate"       '{"dns":{"servers":["tls+local://1.1.1.1","localhost"]}}'
 assert_class "unsupported_tls"     "migrate"       '{"dns":{"servers":["tls://1.1.1.1","localhost"]}}'
 assert_class "unsupported_quic"    "migrate"       '{"dns":{"servers":["quic://1.1.1.1","localhost"]}}'
+# Xray разбирает схемы и служебные значения без учёта регистра (EqualFold), а
+# имена хостов с подчёркиванием принимает как DomainAddress — перезаписывать
+# их нельзя.
+assert_class "uppercase_scheme"     "custom"        '{"dns":{"servers":["H2C://1.1.1.1/dns-query"]}}'
+assert_class "uppercase_udp"        "custom"        '{"dns":{"servers":["UDP://1.1.1.1"]}}'
+assert_class "uppercase_fakedns"    "custom"        '{"dns":{"servers":["FakeDNS"]}}'
+assert_class "uppercase_localhost"  "migrate"       '{"dns":{"servers":["LocalHost"]}}'
+assert_class "uppercase_doh_local"  "doh_local"     '{"dns":{"servers":["HTTPS+LOCAL://1.1.1.1/dns-query"]}}'
+assert_class "underscore_hostname"  "custom"        '{"dns":{"servers":["my_dns.local"]}}'
+assert_class "underscore_label"     "custom"        '{"dns":{"servers":["_dns._tcp.example.com"]}}'
+assert_class "uppercase_hostname"   "custom"        '{"dns":{"servers":["DNS.Example.COM"]}}'
 
 grep -Fq 'DNS_CLASS=$(_update_classify_dns_pure "$CONFIG_FILE")' update.sh \
   || fail "update.sh does not wire _update_classify_dns_pure into DNS migration block"
