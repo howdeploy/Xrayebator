@@ -50,9 +50,10 @@ _ipv6_query_strategy() {
 # - adguard_local : 127.0.0.1 (локальный AdGuard Home)
 # - doh_local     : https+local://*
 # - adguard_dns   : dns.adguard-dns.com в конфиге
-# - custom        : пользовательский DNS (IPv4/IPv6 UDP-резолвер, udp/tcp/tls/quic/fakedns
-#                   или JSON-объект сервера Xray) — не перезаписывать при update.sh
-# - migrate       : пустой/отсутствующий DNS, голый localhost или legacy https://
+# - custom        : пользовательский DNS (IPv4/IPv6/hostname UDP-резолвер, поддерживаемые
+#                   схемы app/dns/nameserver.go, fakedns или JSON-объект сервера Xray) —
+#                   не перезаписывать при update.sh
+# - migrate       : пустой/отсутствующий DNS, голый localhost, legacy https:// или неизвестная схема
 _update_classify_dns_pure() {
   local config_file="$1"
   local first_type first_val
@@ -60,6 +61,15 @@ _update_classify_dns_pure() {
   first_type=$(jq -r '(.dns.servers[0] // null) | type' "$config_file" 2>/dev/null)
   if [[ "$first_type" == "object" ]]; then
     echo "custom"
+    return 0
+  fi
+
+  if [[ "$first_type" != "string" ]]; then
+    if grep -q "dns.adguard-dns.com" "$config_file" 2>/dev/null; then
+      echo "adguard_dns"
+      return 0
+    fi
+    echo "migrate"
     return 0
   fi
 
@@ -80,10 +90,11 @@ _update_classify_dns_pure() {
     echo "migrate"
     return 0
   fi
-  if [[ "$first_val" =~ ^(udp|tcp|tcp\+local|tls\+local|quic\+local):// ]] \
-     || [[ "$first_val" == "fakedns" ]] \
-     || [[ "$first_val" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(:[0-9]+)?$ ]] \
-     || [[ "$first_val" == *:* && "$first_val" != *"://"* ]]; then
+  if [[ "$first_val" =~ ^(udp|udp\+local|tcp|tcp\+local|quic\+local|h2c|h2c\+local):// ]] \
+     || [[ "$first_val" == "fakedns" || "$first_val" == "fakedns+others" ]] \
+     || [[ "$first_val" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(:[0-9]{1,5})?$ ]] \
+     || [[ "$first_val" =~ ^(\[[0-9A-Fa-f:.]+\](:[0-9]{1,5})?|[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*)$ ]] \
+     || { [[ "$first_val" == *[A-Za-z]* ]] && [[ "$first_val" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?(:[0-9]{1,5})?$ ]]; }; then
     echo "custom"
     return 0
   fi
